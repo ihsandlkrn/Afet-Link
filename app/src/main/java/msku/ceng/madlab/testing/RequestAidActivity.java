@@ -44,6 +44,8 @@ public class RequestAidActivity extends AppCompatActivity {
     private RadioGroup radioGroupUrgency;
     private TextInputEditText etDescription;
     private List<String> selectedPackages = new ArrayList<>();
+    // Background thread executor for database operations
+    private final java.util.concurrent.ExecutorService databaseExecutor = java.util.concurrent.Executors.newSingleThreadExecutor();
 
 
     private FusedLocationProviderClient fusedLocationClient;
@@ -181,35 +183,93 @@ public class RequestAidActivity extends AppCompatActivity {
         newRequest.setAddress(addressText);
         newRequest.setRequestedPackages(selectedPackages);
 
-        //Sending request to server (Online mod)
+        // Online moda (Sunucuya) göndermeyi deniyoruz
         ApiClient.getApiService().submitAidRequest(newRequest).enqueue(new Callback<Void>() {
             @Override
             public void onResponse(Call<Void> call, Response<Void> response) {
                 if (response.isSuccessful()) {
                     Toast.makeText(RequestAidActivity.this, "Request Received by Center!", Toast.LENGTH_LONG).show();
-
                 } else {
                     Toast.makeText(RequestAidActivity.this, "Server Error: " + response.code(), Toast.LENGTH_LONG).show();
+                    // Sunucu hata verdiyse (Örn: 500) yine de P2P'ye atalım ki umut kesilmesin
+                    sendViaP2P(newRequest);
                 }
+                finish(); // Ekranı işlem TAMAMLANINCA kapat
             }
+
             @Override
             public void onFailure(Call<Void> call, Throwable t) {
-                Toast.makeText(RequestAidActivity.this,"Ofline Mode:Switchint to Mesh Network", Toast.LENGTH_LONG).show();
-                //Sending request to server (Offline mod)
+                // İNTERNET YOKSA VEYA BAĞLANTI KOPTUYSA BURASI ÇALIŞIR
+                Toast.makeText(RequestAidActivity.this, "Offline Mode: Switching to Mesh Network", Toast.LENGTH_LONG).show();
+
+                // Offline Mod: P2P üzerinden fırlat
+                sendViaP2P(newRequest);
+
+                finish(); // Ekranı işlem TAMAMLANINCA kapat
             }
         });
+    } // submitRequest() metodu burada biter
 
-        //Ofline Mode:(P2P / Nearby)
+    // P2P Gönderimini ayrı bir metoda aldık ki kod temiz kalsın
+    // P2P Broadcast AND Save to Local Database (Store and Forward)
+    private void sendViaP2P(AidRequest request) {
         try {
             Gson gson = new Gson();
-            String jsonPayload = gson.toJson(newRequest);//Converting to json
-            NearbyConnectionManager.getInstance(this).sendDataToAll(jsonPayload);
-            android.util.Log.d("P2P_SEND","Payload Brodcasted: " + jsonPayload);//will be designed later!!!!
+            String jsonPayload = gson.toJson(request);
 
+            // 1. Broadcast to nearby devices via Mesh Network
+            NearbyConnectionManager.getInstance(RequestAidActivity.this).sendDataToAll(jsonPayload);
+            android.util.Log.d("P2P_SEND", "Payload Broadcasted: " + jsonPayload);
+
+            // 2. Save to our OWN local database so it syncs when we find internet
+            databaseExecutor.execute(() -> {
+                try {
+                    // Map AidRequest to Entity
+                    msku.ceng.madlab.testing.localDataBase.AidRequestEntity entity = new msku.ceng.madlab.testing.localDataBase.AidRequestEntity();
+                    entity.requestId = request.getRequestId();
+                    entity.userId = request.getUserId();
+                    entity.timeStamp = request.getTimestamp();
+                    entity.description = request.getDescription();
+                    entity.urgency = request.getUrgency();
+                    entity.location = request.getLocation();
+                    entity.address = request.getAddress();
+                    entity.requestedPackagesJson = gson.toJson(request.getRequestedPackages());
+
+                    // Save to Room DB
+                    msku.ceng.madlab.testing.localDataBase.AppDatabase db = msku.ceng.madlab.testing.localDataBase.AppDatabase.getDatabase(getApplicationContext());
+                    db.aidRequestDao().insertRequest(entity);
+                    android.util.Log.d("LOCAL_DB", "Saved own request to local database.");
+
+                    // Schedule the WorkManager to sync when internet returns
+                    scheduleOfflineDataSync();
+
+                } catch (Exception dbError) {
+                    android.util.Log.e("LOCAL_DB", "Error saving own request: " + dbError.getMessage());
+                }
+            });
+
+        } catch (Exception e) {
+            android.util.Log.e("P2P_ERROR", "Error Sending Data: " + e.getMessage());
         }
-        catch (Exception e){
-                android.util.Log.e("P2P_ERROR", "Error Sending Data" + e.getMessage());
-        }
-        finish();
+    }
+
+    /**
+     * Schedules a background worker to sync local database records to the server.
+     */
+    private void scheduleOfflineDataSync() {
+        androidx.work.Constraints constraints = new androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                .build();
+
+        androidx.work.OneTimeWorkRequest syncRequest = new androidx.work.OneTimeWorkRequest.Builder(msku.ceng.madlab.testing.sync.SyncWorker.class)
+                .setConstraints(constraints)
+                .build();
+
+        androidx.work.WorkManager.getInstance(getApplicationContext()).enqueueUniqueWork(
+                "OfflineDataSync",
+                androidx.work.ExistingWorkPolicy.REPLACE,
+                syncRequest
+        );
+        android.util.Log.d("SYNC_MANAGER", "Sync job scheduled from RequestAidActivity.");
     }
 }

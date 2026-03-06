@@ -13,11 +13,22 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.work.Constraints;
+import androidx.work.NetworkType;
+import androidx.work.OneTimeWorkRequest;
+import androidx.work.WorkManager;
+import androidx.work.ExistingWorkPolicy;
 
+import msku.ceng.madlab.testing.localDataBase.AppDatabase;
+import msku.ceng.madlab.testing.localDataBase.AidRequestEntity;
 import msku.ceng.madlab.testing.model.AidRequest;
 import msku.ceng.madlab.testing.network.NearbyConnectionManager;
+import msku.ceng.madlab.testing.sync.SyncWorker;
+
 import com.google.android.material.card.MaterialCardView;
 import com.google.gson.Gson;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -30,9 +41,10 @@ public class HomeActivity extends AppCompatActivity {
     // NearbyManager referansı
     private NearbyConnectionManager nearbyManager;
     private MaterialCardView btnEmergency;
+    private final ExecutorService databaseExecutor = Executors.newSingleThreadExecutor();
 
     //We creat a HashSet.
-    private Set<String> processedRequestIds = new HashSet<>();
+
 
 
     @Override
@@ -65,59 +77,95 @@ public class HomeActivity extends AppCompatActivity {
         //4- Listens the incoming datas
         nearbyManager.setDataListener(new NearbyConnectionManager.NearbyDataListener() {
             @Override
-            public void onDataReceived(String data) {
-                runOnUiThread(() ->proccesIncomingData(data));
-            }
+            public void onDataReceived(String jsonPayload) {
 
-            @Override
-            public void onConnectionStatusChanged(String status) {
-                runOnUiThread(()->Toast.makeText(HomeActivity.this,"Connections Status: " + status, Toast.LENGTH_SHORT).show());
+                // Show visual feedback to the user
+                Toast.makeText(HomeActivity.this, "Offline Request Received! Processing...", Toast.LENGTH_SHORT).show();
 
+                // Run database operations in the background thread to prevent app freezing
+                databaseExecutor.execute(() -> {
+                    try {
+                        Gson gson = new Gson();
+
+                        // 1. Parse JSON string back to an AidRequest model object
+                        AidRequest incomingRequest = gson.fromJson(jsonPayload, AidRequest.class);
+
+                        // 2. Map the model to our Room Database Entity
+                        AidRequestEntity entity = new AidRequestEntity();
+                        entity.requestId = incomingRequest.getRequestId();
+                        entity.userId = incomingRequest.getUserId();
+                        entity.timeStamp = incomingRequest.getTimestamp();
+                        entity.description = incomingRequest.getDescription();
+                        entity.urgency = incomingRequest.getUrgency();
+                        entity.location = incomingRequest.getLocation();
+                        entity.address = incomingRequest.getAddress();
+
+                        // Convert the list of packages (List<String>) back into a JSON string for easy SQLite storage
+                        entity.requestedPackagesJson = gson.toJson(incomingRequest.getRequestedPackages());
+
+                        // 3. Access the local database
+                        AppDatabase db = AppDatabase.getDatabase(getApplicationContext());
+
+                        // 4. CRITICAL STEP: Deduplication & Mesh Hopping Strategy
+                        if (!db.aidRequestDao().doesRequestExist(entity.requestId)) {
+
+                            // It's a brand new request! Save it to local storage.
+                            db.aidRequestDao().insertRequest(entity);
+                            android.util.Log.d("MESH_NODE", "Saved to Local DB: " + entity.requestId);
+
+                            // VERİTABANINA KAYIT YAPILDIĞI AN İŞÇİYİ PUSUYA YATIR:
+                            scheduleOfflineDataSync();
+
+                            // Forward (Broadcast) this payload to other connected peers.
+                            NearbyConnectionManager.getInstance(HomeActivity.this).sendDataToAll(jsonPayload);
+                            android.util.Log.d("MESH_NODE", "Forwarding payload to neighbors...");
+
+                        } else {
+                            // We already have this request in our database.
+                            // Do not save it again, and do NOT forward it (prevents infinite network loops).
+                            android.util.Log.d("MESH_NODE", "Duplicate request ignored: " + entity.requestId);
+                        }
+
+                    } catch (Exception e) {
+                        android.util.Log.e("MESH_NODE", "Error parsing or saving incoming payload: " + e.getMessage());
+                    }
+                });
             }
         });
 
-
     }
     //Controls the incoming data
-    private void proccesIncomingData(String jsonPayload) {
-        try {
-            Gson gson = new Gson();
-            AidRequest request = gson.fromJson(jsonPayload, AidRequest.class);
 
-            // Checks if the request ID has been processed before
-            if (request.getRequestId()==null || processedRequestIds.contains(request.getRequestId())){
-                return;
-            }
+    /**
+     * Schedules a background worker to sync local database records to the server.
+     * The worker will wait in the background until an active internet connection (Wi-Fi or Cellular) is available.
+     */
+    public void scheduleOfflineDataSync() {
+        Constraints constraints = new Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED) // Any internet connection (Mobile or Wi-Fi)
+                .build();
 
-            // new request
-            processedRequestIds.add(request.getRequestId());
-            showAidDialog(request);
+        OneTimeWorkRequest syncRequest = new OneTimeWorkRequest.Builder(SyncWorker.class)
+                .setConstraints(constraints)
+                .build();
 
-        }catch (Exception e){
-            android.util.Log.e("P2P_PARSE", "Error" + e.getMessage());
-        }
-    }
-    // Shows the dialog for the incoming request (Will be deleted later !!!!)
-    private void showAidDialog(AidRequest request) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-        builder.setTitle("New Aid Request");
-        builder.setMessage(
-                "Location: " + request.getLocation() + "\n" +
-                        "Emergency Level: " + request.getUrgency() + "\n" +
-                        "Needs: " + request.getRequestedPackages() + "\n\n" +
-                        "Details: " + request.getDescription()
+        // Enqueue the work. If it's already waiting, REPLACE it to reset the constraints.
+        WorkManager.getInstance(getApplicationContext()).enqueueUniqueWork(
+                "OfflineDataSync",
+                ExistingWorkPolicy.REPLACE,
+                syncRequest
         );
-        builder.setPositiveButton("Okey",null);
-        builder.setCancelable(false);
-        builder.show();
+        android.util.Log.d("SYNC_MANAGER", "Sync job scheduled. Waiting for internet connection...");
     }
+
+
 
     /**
      * İzinler verildikten sonra çalışacak asıl kod.
      */
     private void startNearbyOperation() {
-        Toast.makeText(this, "Afet Ağına Bağlanılıyor... 📡", Toast.LENGTH_SHORT).show();
-        nearbyManager.startAdvertising("Afetzede-Cihaz");
+        // Parantezlerin içi tamamen BOŞ olmalı!
+        nearbyManager.startAdvertising();
         nearbyManager.startDiscovery();
     }
 

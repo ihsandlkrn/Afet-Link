@@ -2,6 +2,10 @@ package msku.ceng.madlab.testing.network;
 
 import android.content.Context;
 import android.util.Log;
+import android.widget.Toast; // Ekranda mesaj göstermek için eklendi
+import android.os.Handler;
+import android.os.Looper;
+
 import androidx.annotation.NonNull;
 
 import com.google.android.gms.nearby.Nearby;
@@ -9,8 +13,7 @@ import com.google.android.gms.nearby.connection.AdvertisingOptions;
 import com.google.android.gms.nearby.connection.ConnectionInfo;
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback;
 import com.google.android.gms.nearby.connection.ConnectionResolution;
-import com.google.android.gms.nearby.connection.ConnectionsClient;
-import com.google.android.gms.nearby.connection.ConnectionsStatusCodes;
+import com.google.android.gms.nearby.connection.ConnectionsStatusCodes; // Bağlantı durumlarını kontrol etmek için eklendi
 import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo;
 import com.google.android.gms.nearby.connection.DiscoveryOptions;
 import com.google.android.gms.nearby.connection.EndpointDiscoveryCallback;
@@ -20,33 +23,21 @@ import com.google.android.gms.nearby.connection.PayloadTransferUpdate;
 import com.google.android.gms.nearby.connection.Strategy;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 
-/**
- * Manages Google Nearby Connections API logic for AfetLink.
- * Uses P2P_CLUSTER strategy for M-to-N mesh networking.
- */
 public class NearbyConnectionManager {
-
     private static final String TAG = "NearbyManager";
-
-    // ID.
-    private static final String SERVICE_ID = "com.afetlink.app";
-
-    // P2P_CLUSTER stratejisi
-    private static final Strategy STRATEGY = Strategy.P2P_CLUSTER;
+    private static final String SERVICE_ID = "msku.ceng.madlab.testing.P2P_CLUSTER";
 
     private static NearbyConnectionManager instance;
-    private final ConnectionsClient connectionsClient;
-    private final List<String> connectedEndpoints = new ArrayList<>();
+    private final Context context;
+    private final Set<String> connectedEndpoints = new HashSet<>();
+    private final Handler mainHandler; // Toast mesajlarının UI thread'de güvenle çalışması için eklendi
 
-    // Veri geldiğinde Activity'ye haber vermek için arayüz
-    private NearbyDataListener dataListener;
-
-    // Singleton Yapısı
     private NearbyConnectionManager(Context context) {
-        this.connectionsClient = Nearby.getConnectionsClient(context);
+        this.context = context.getApplicationContext();
+        this.mainHandler = new Handler(Looper.getMainLooper());
     }
 
     public static synchronized NearbyConnectionManager getInstance(Context context) {
@@ -56,138 +47,148 @@ public class NearbyConnectionManager {
         return instance;
     }
 
-    public void setDataListener(NearbyDataListener listener) {
-        this.dataListener = listener;
-    }
-
-    /**
-     * 1. YAYINCI OL (ADVERTISER)
-     * "Ben buradayım, bağlanabilirsiniz" der.
-     * @param nickname Cihazın ağda görünen ismi (Örn: Ahmet - Afetzede)
-     */
-    public void startAdvertising(String nickname) {
-        AdvertisingOptions advertisingOptions = new AdvertisingOptions.Builder()
-                .setStrategy(STRATEGY)
-                .build();
-
-        connectionsClient.startAdvertising(
-                        nickname,
-                        SERVICE_ID,
-                        connectionLifecycleCallback,
-                        advertisingOptions
-                )
-                .addOnSuccessListener((Void unused) -> Log.d(TAG, "Advertising started..."))
-                .addOnFailureListener((Exception e) -> Log.e(TAG, "Advertising failed: ", e));
-    }
-
-    /**
-     * 2. KEŞİFÇİ OL (DISCOVERER)
-     * "Çevrede AfetLink kullanan var mı?" diye arar.
-     */
-    public void startDiscovery() {
-        DiscoveryOptions discoveryOptions = new DiscoveryOptions.Builder()
-                .setStrategy(STRATEGY)
-                .build();
-
-        connectionsClient.startDiscovery(
-                        SERVICE_ID,
-                        endpointDiscoveryCallback,
-                        discoveryOptions
-                )
-                .addOnSuccessListener((Void unused) -> Log.d(TAG, "Discovery started..."))
-                .addOnFailureListener((Exception e) -> Log.e(TAG, "Discovery failed: ", e));
-    }
-
-    /**
-     * 3. VERİ GÖNDER
-     * Bağlı olan TÜM cihazlara mesajı iletir.
-     */
-    public void sendDataToAll(String message) {
-        if (connectedEndpoints.isEmpty()) return;
-
-        // String -> Byte -> Payload dönüşümü
-        Payload payload = Payload.fromBytes(message.getBytes(StandardCharsets.UTF_8));
-
-        connectionsClient.sendPayload(connectedEndpoints, payload)
-                .addOnFailureListener(e -> Log.e(TAG, "Send failed", e));
-    }
-
-    public void stopAll() {
-        connectionsClient.stopAdvertising();
-        connectionsClient.stopDiscovery();
-        connectionsClient.stopAllEndpoints();
-        connectedEndpoints.clear();
-    }
-
-    // --- CALLBACKS (OLAY DİNLEYİCİLERİ) ---
-
-    // A. Cihaz Bulunduğunda Tetiklenir (Sadece Discoverer için)
-    private final EndpointDiscoveryCallback endpointDiscoveryCallback = new EndpointDiscoveryCallback() {
-        @Override
-        public void onEndpointFound(@NonNull String endpointId, @NonNull DiscoveredEndpointInfo info) {
-            Log.d(TAG, "Endpoint found: " + info.getEndpointName());
-            // Afet durumunda onay beklemeden OTOMATİK bağlantı isteği atıyoruz.
-            connectionsClient.requestConnection(info.getEndpointName(), endpointId, connectionLifecycleCallback);
-        }
-
-        @Override
-        public void onEndpointLost(@NonNull String endpointId) {
-            Log.d(TAG, "Endpoint lost: " + endpointId);
-        }
-    };
-
-    // B. Bağlantı Süreci (Handshake)
+    // --- BAĞLANTI DİNLEYİCİSİ (GÜNCELLENEN KISIM) ---
     private final ConnectionLifecycleCallback connectionLifecycleCallback = new ConnectionLifecycleCallback() {
         @Override
-        public void onConnectionInitiated(@org.jspecify.annotations.NonNull String endpointId, @NonNull ConnectionInfo info) {
-            Log.d(TAG, "Connection initiated with: " + info.getEndpointName());
-            // Gelen bağlantıyı OTOMATİK kabul ediyoruz.
-            connectionsClient.acceptConnection(endpointId, payloadCallback);
+        public void onConnectionInitiated(@NonNull String endpointId, @NonNull ConnectionInfo info) {
+            Log.d(TAG, "1. AŞAMA: Bağlantı isteği geldi. Cihaz: " + info.getEndpointName());
+            // Otomatik el sıkışma (Kullanıcı onayı beklemeden kabul et)
+            Nearby.getConnectionsClient(context).acceptConnection(endpointId, payloadCallback);
         }
 
         @Override
         public void onConnectionResult(@NonNull String endpointId, @NonNull ConnectionResolution result) {
-            if (result.getStatus().getStatusCode() == ConnectionsStatusCodes.STATUS_OK) {
-                Log.d(TAG, "Connected to: " + endpointId);
-                connectedEndpoints.add(endpointId);
-                if (dataListener != null) dataListener.onConnectionStatusChanged("Connected: " + endpointId);
-            } else {
-                Log.e(TAG, "Connection failed. Code: " + result.getStatus().getStatusCode());
+            switch (result.getStatus().getStatusCode()) {
+                case ConnectionsStatusCodes.STATUS_OK:
+                    // 2. AŞAMA: Bağlantı kesin olarak kuruldu!
+                    connectedEndpoints.add(endpointId);
+                    Log.d(TAG, "2. AŞAMA: BAĞLANTI BAŞARILI! ✅ Cihaz ID: " + endpointId);
+
+                    // Ekranda yeşil onaylı mesaj göster
+                    showToast("P2P Ağına Bağlanıldı! 🟢");
+                    break;
+
+                case ConnectionsStatusCodes.STATUS_CONNECTION_REJECTED:
+                    Log.e(TAG, "Bağlantı reddedildi ❌: " + endpointId);
+                    break;
+
+                case ConnectionsStatusCodes.STATUS_ERROR:
+                    Log.e(TAG, "Bağlantı hatası ⚠️: " + endpointId);
+                    break;
+
+                default:
+                    Log.w(TAG, "Bilinmeyen bağlantı durumu: " + result.getStatus().getStatusCode());
             }
         }
 
         @Override
         public void onDisconnected(@NonNull String endpointId) {
-            Log.d(TAG, "Disconnected from: " + endpointId);
+            // 3. AŞAMA: Cihaz menzilden çıktı veya koptu.
             connectedEndpoints.remove(endpointId);
-            if (dataListener != null) dataListener.onConnectionStatusChanged("Disconnected");
+            Log.w(TAG, "Bağlantı KOPTU 🔴: " + endpointId);
+
+            // Ekranda kopmayı göster
+            showToast("P2P Bağlantısı Koptu 🔴");
         }
     };
 
-    // C. Veri Geldiğinde (Payload)
+    // --- CİHAZ BULMA DİNLEYİCİSİ ---
+    private final EndpointDiscoveryCallback endpointDiscoveryCallback = new EndpointDiscoveryCallback() {
+        @Override
+        public void onEndpointFound(@NonNull String endpointId, @NonNull DiscoveredEndpointInfo info) {
+            Log.d(TAG, "Cihaz Bulundu! Bağlantı başlatılıyor: " + info.getEndpointName());
+            Nearby.getConnectionsClient(context).requestConnection("Afetzede-Cihaz", endpointId, connectionLifecycleCallback);
+        }
+
+        @Override
+        public void onEndpointLost(@NonNull String endpointId) {
+            Log.d(TAG, "Cihaz Kaybedildi (Menzil dışı): " + endpointId);
+        }
+    };
+
+    // --- VERİ (PAYLOAD) DİNLEYİCİSİ ---
     private final PayloadCallback payloadCallback = new PayloadCallback() {
         @Override
         public void onPayloadReceived(@NonNull String endpointId, @NonNull Payload payload) {
             if (payload.getType() == Payload.Type.BYTES) {
-                String receivedMessage = new String(payload.asBytes(), StandardCharsets.UTF_8);
-                Log.d(TAG, "Payload received: " + receivedMessage);
+                byte[] bytes = payload.asBytes();
+                if (bytes != null) {
+                    String json = new String(bytes, StandardCharsets.UTF_8);
+                    Log.d(TAG, "YENİ VERİ ALINDI 📩: " + json);
+                    showToast("Çevrimdışı Yeni Bir Mesaj Alındı! 📩");
 
-                // Gelen veriyi Activity'ye (veya Store & Forward mantığına) pasla
-                if (dataListener != null) {
-                    dataListener.onDataReceived(receivedMessage);
+                    // YENİ EKLENEN KISIM: Veriyi HomeActivity'ye (Ekrana) yolla
+                    if (dataListener != null) {
+                        // Uygulama çökmesin diye Main Thread (Arayüz) üzerinden gönderiyoruz
+                        mainHandler.post(() -> dataListener.onDataReceived(json));
+                    }
                 }
             }
         }
 
         @Override
         public void onPayloadTransferUpdate(@NonNull String endpointId, @NonNull PayloadTransferUpdate update) {
-            // Veri transferinin yüzdesi burada takip edilebilir (büyük dosyalar için)
+            if (update.getStatus() == PayloadTransferUpdate.Status.SUCCESS) {
+                Log.d(TAG, "Veri başarıyla GÖNDERİLDİ 🚀");
+            }
         }
     };
 
-    // Arayüz (Interface) - Activity ile iletişim için
+    // --- YAYINCI (ADVERTISER) BAŞLAT ---
+    public void startAdvertising() {
+        AdvertisingOptions options = new AdvertisingOptions.Builder()
+                .setStrategy(Strategy.P2P_CLUSTER)
+                .build();
+
+        Nearby.getConnectionsClient(context)
+                .startAdvertising("Afetzede-Cihaz", SERVICE_ID, connectionLifecycleCallback, options)
+                .addOnSuccessListener(unused -> Log.d(TAG, "Advertising started..."))
+                .addOnFailureListener(e -> Log.e(TAG, "Advertising failed", e));
+    }
+
+    // --- KEŞFEDİCİ (DISCOVERER) BAŞLAT ---
+    public void startDiscovery() {
+        DiscoveryOptions options = new DiscoveryOptions.Builder()
+                .setStrategy(Strategy.P2P_CLUSTER)
+                .build();
+
+        Nearby.getConnectionsClient(context)
+                .startDiscovery(SERVICE_ID, endpointDiscoveryCallback, options)
+                .addOnSuccessListener(unused -> Log.d(TAG, "Discovery started..."))
+                .addOnFailureListener(e -> Log.e(TAG, "Discovery failed", e));
+    }
+
+    // --- AĞDAKİ HERKESE VERİ GÖNDER ---
+    public void sendDataToAll(String jsonData) {
+        if (connectedEndpoints.isEmpty()) {
+            Log.e(TAG, "Hiç bağlı cihaz yok! Veri gönderilemedi.");
+            showToast("Bağlı cihaz yok, gönderim başarısız! ⚠️");
+            return;
+        }
+
+        Payload payload = Payload.fromBytes(jsonData.getBytes(StandardCharsets.UTF_8));
+        for (String endpoint : connectedEndpoints) {
+            Nearby.getConnectionsClient(context).sendPayload(endpoint, payload);
+            Log.d(TAG, "Veri şuraya fırlatılıyor -> " + endpoint);
+        }
+        showToast("Veri etraftaki cihazlara gönderiliyor... 🚀");
+    }
+
+    // Güvenli bir şekilde Toast göstermek için yardımcı metod
+    private void showToast(String message) {
+        mainHandler.post(() -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show());
+    }
+
+    // 1. Dinleyici (Listener) Arayüzü: HomeActivity bu sayede gelen mesajı duyacak
     public interface NearbyDataListener {
-        void onDataReceived(String data);
-        void onConnectionStatusChanged(String status);
+        void onDataReceived(String jsonPayload);
+    }
+
+    // 2. Dinleyici değişkeni
+    private NearbyDataListener dataListener;
+
+    // 3. Dinleyiciyi ayarlama metodu (HomeActivity'deki hatayı bu çözecek)
+    public void setDataListener(NearbyDataListener listener) {
+        this.dataListener = listener;
     }
 }
