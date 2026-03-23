@@ -2,7 +2,7 @@ package msku.ceng.madlab.testing.network;
 
 import android.content.Context;
 import android.util.Log;
-import android.widget.Toast; // Ekranda mesaj göstermek için eklendi
+import android.widget.Toast;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -13,7 +13,7 @@ import com.google.android.gms.nearby.connection.AdvertisingOptions;
 import com.google.android.gms.nearby.connection.ConnectionInfo;
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback;
 import com.google.android.gms.nearby.connection.ConnectionResolution;
-import com.google.android.gms.nearby.connection.ConnectionsStatusCodes; // Bağlantı durumlarını kontrol etmek için eklendi
+import com.google.android.gms.nearby.connection.ConnectionsStatusCodes;
 import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo;
 import com.google.android.gms.nearby.connection.DiscoveryOptions;
 import com.google.android.gms.nearby.connection.EndpointDiscoveryCallback;
@@ -21,19 +21,37 @@ import com.google.android.gms.nearby.connection.Payload;
 import com.google.android.gms.nearby.connection.PayloadCallback;
 import com.google.android.gms.nearby.connection.PayloadTransferUpdate;
 import com.google.android.gms.nearby.connection.Strategy;
+import com.google.gson.Gson;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import msku.ceng.madlab.testing.localDataBase.AidRequestEntity;
+import msku.ceng.madlab.testing.localDataBase.AppDatabase;
 
 public class NearbyConnectionManager {
     private static final String TAG = "NearbyManager";
     private static final String SERVICE_ID = "msku.ceng.madlab.testing.P2P_CLUSTER";
 
+    // Unique id for the device (Örn: 4582)
+    private final int myDeviceId = new java.util.Random().nextInt(10000);
+    // Discovery name(Örn: "Afetzede-4582")
+    private final String myDeviceName = "Afetzede-" + myDeviceId;
+
     private static NearbyConnectionManager instance;
     private final Context context;
     private final Set<String> connectedEndpoints = new HashSet<>();
-    private final Handler mainHandler; // Toast mesajlarının UI thread'de güvenle çalışması için eklendi
+    private final Handler mainHandler;
+
+    // Background thread executor for database read operations
+    private final ExecutorService dbExecutor = Executors.newSingleThreadExecutor();
+
+    // Dinleyici değişkeni
+    private NearbyDataListener dataListener;
 
     private NearbyConnectionManager(Context context) {
         this.context = context.getApplicationContext();
@@ -47,7 +65,7 @@ public class NearbyConnectionManager {
         return instance;
     }
 
-    // --- BAĞLANTI DİNLEYİCİSİ (GÜNCELLENEN KISIM) ---
+    // --- BAĞLANTI DİNLEYİCİSİ ---
     private final ConnectionLifecycleCallback connectionLifecycleCallback = new ConnectionLifecycleCallback() {
         @Override
         public void onConnectionInitiated(@NonNull String endpointId, @NonNull ConnectionInfo info) {
@@ -66,6 +84,9 @@ public class NearbyConnectionManager {
 
                     // Ekranda yeşil onaylı mesaj göster
                     showToast("P2P Ağına Bağlanıldı! 🟢");
+
+                    // Local DB'yi yeni cihazla senkronize et
+                    syncDatabaseWithNewDevice(endpointId);
                     break;
 
                 case ConnectionsStatusCodes.STATUS_CONNECTION_REJECTED:
@@ -83,26 +104,80 @@ public class NearbyConnectionManager {
 
         @Override
         public void onDisconnected(@NonNull String endpointId) {
-            // 3. AŞAMA: Cihaz menzilden çıktı veya koptu.
+            // 3. Device out of range or connection lost
             connectedEndpoints.remove(endpointId);
             Log.w(TAG, "Bağlantı KOPTU 🔴: " + endpointId);
-
-            // Ekranda kopmayı göster
             showToast("P2P Bağlantısı Koptu 🔴");
+
+            // 1. Google API deletes the device (Ghost Connection removal).
+            Nearby.getConnectionsClient(context).disconnectFromEndpoint(endpointId);
+
+            // 2. If we lose connection with all devices, stop and restart after 2s
+            if (connectedEndpoints.isEmpty()) {
+                Log.d(TAG, "Ağdaki herkes gitti. Antenler temizleniyor ve 2 saniye sonra yeniden başlatılacak...");
+
+                Nearby.getConnectionsClient(context).stopDiscovery();
+                Nearby.getConnectionsClient(context).stopAdvertising();
+
+                mainHandler.postDelayed(() -> {
+                    Log.d(TAG, "Antenler dinlendi. Tarama ve Yayın yeniden başlatılıyor...");
+                    startAdvertising();
+                    startDiscovery();
+                }, 2000);
+            }
         }
     };
 
-    // --- CİHAZ BULMA DİNLEYİCİSİ ---
+    // --- LİSTENER FOR DISCOVERY (CİHAZ BULMA) ---
     private final EndpointDiscoveryCallback endpointDiscoveryCallback = new EndpointDiscoveryCallback() {
         @Override
         public void onEndpointFound(@NonNull String endpointId, @NonNull DiscoveredEndpointInfo info) {
-            Log.d(TAG, "Cihaz Bulundu! Bağlantı başlatılıyor: " + info.getEndpointName());
-            Nearby.getConnectionsClient(context).requestConnection("Afetzede-Cihaz", endpointId, connectionLifecycleCallback);
+            String remoteDeviceName = info.getEndpointName(); // Örn: "Afetzede-8193"
+            Log.d(TAG, "Cihaz Bulundu! " + remoteDeviceName + " (ID: " + endpointId + ")");
+
+            // Random delay of 1.5 to 4.5 seconds to prevent collisions.
+            int randomDelayMillis = new java.util.Random().nextInt(3000) + 1500;
+            Log.d(TAG, "Çarpışmayı önlemek için " + randomDelayMillis + "ms bekleniyor...");
+
+            mainHandler.postDelayed(() -> {
+                // If we've already connected during this waiting period, cancel the process.
+                if (connectedEndpoints.contains(endpointId)) {
+                    Log.d(TAG, "⚠️ Zaten bu cihaza bağlandık. Yeni istek iptal edildi -> " + endpointId);
+                    return;
+                }
+
+                try {
+                    int remoteDeviceId = Integer.parseInt(remoteDeviceName.replace("Afetzede-", ""));
+
+                    // TIE-BREAKER (Kravat Çözücü) MANTIĞI
+                    if (myDeviceId > remoteDeviceId) {
+                        Log.d(TAG, "Benim ID'm (" + myDeviceId + ") daha büyük. Bağlantı isteği fırlatılıyor -> " + endpointId);
+
+                        Nearby.getConnectionsClient(context)
+                                .requestConnection(myDeviceName, endpointId, connectionLifecycleCallback)
+                                .addOnSuccessListener(unused -> Log.d(TAG, "✅ Bağlantı isteği BAŞARIYLA iletildi!"))
+                                .addOnFailureListener(e -> {
+                                    if (e.getMessage() != null && e.getMessage().contains("8003")) {
+                                        Log.w(TAG, "✅ Karşı taraf bize bağlanıyor (8003). İsteğe gerek kalmadı.");
+                                    } else {
+                                        Log.e(TAG, "❌ İstek Hatası: " + e.getMessage());
+                                    }
+                                });
+                    } else {
+                        Log.d(TAG, "Benim ID'm (" + myDeviceId + ") daha küçük. Karşıdan gelen isteği BEKLİYORUM...");
+                    }
+
+                } catch (Exception e) {
+                    Log.e(TAG, "İsim parse edilemedi, klasik istek atılıyor: " + e.getMessage());
+                    Nearby.getConnectionsClient(context).requestConnection(myDeviceName, endpointId, connectionLifecycleCallback);
+                }
+            }, randomDelayMillis);
         }
 
         @Override
         public void onEndpointLost(@NonNull String endpointId) {
-            Log.d(TAG, "Cihaz Kaybedildi (Menzil dışı): " + endpointId);
+            Log.d(TAG, "Cihaz Kaybedildi: " + endpointId);
+
         }
     };
 
@@ -117,9 +192,7 @@ public class NearbyConnectionManager {
                     Log.d(TAG, "YENİ VERİ ALINDI 📩: " + json);
                     showToast("Çevrimdışı Yeni Bir Mesaj Alındı! 📩");
 
-                    // YENİ EKLENEN KISIM: Veriyi HomeActivity'ye (Ekrana) yolla
                     if (dataListener != null) {
-                        // Uygulama çökmesin diye Main Thread (Arayüz) üzerinden gönderiyoruz
                         mainHandler.post(() -> dataListener.onDataReceived(json));
                     }
                 }
@@ -136,24 +209,24 @@ public class NearbyConnectionManager {
 
     // --- YAYINCI (ADVERTISER) BAŞLAT ---
     public void startAdvertising() {
-        AdvertisingOptions options = new AdvertisingOptions.Builder()
+        AdvertisingOptions advertisingOptions = new AdvertisingOptions.Builder()
                 .setStrategy(Strategy.P2P_CLUSTER)
                 .build();
 
         Nearby.getConnectionsClient(context)
-                .startAdvertising("Afetzede-Cihaz", SERVICE_ID, connectionLifecycleCallback, options)
-                .addOnSuccessListener(unused -> Log.d(TAG, "Advertising started..."))
+                .startAdvertising(myDeviceName, SERVICE_ID, connectionLifecycleCallback, advertisingOptions)
+                .addOnSuccessListener(unused -> Log.d(TAG, "Advertising started as: " + myDeviceName))
                 .addOnFailureListener(e -> Log.e(TAG, "Advertising failed", e));
     }
 
     // --- KEŞFEDİCİ (DISCOVERER) BAŞLAT ---
     public void startDiscovery() {
-        DiscoveryOptions options = new DiscoveryOptions.Builder()
+        DiscoveryOptions discoveryOptions = new DiscoveryOptions.Builder()
                 .setStrategy(Strategy.P2P_CLUSTER)
                 .build();
 
         Nearby.getConnectionsClient(context)
-                .startDiscovery(SERVICE_ID, endpointDiscoveryCallback, options)
+                .startDiscovery(SERVICE_ID, endpointDiscoveryCallback, discoveryOptions)
                 .addOnSuccessListener(unused -> Log.d(TAG, "Discovery started..."))
                 .addOnFailureListener(e -> Log.e(TAG, "Discovery failed", e));
     }
@@ -174,20 +247,42 @@ public class NearbyConnectionManager {
         showToast("Veri etraftaki cihazlara gönderiliyor... 🚀");
     }
 
+    private void syncDatabaseWithNewDevice(String newEndpointId){
+        dbExecutor.execute(()->{
+            try {
+                // 1. Fetch all records from Local DB
+                AppDatabase db = AppDatabase.getDatabase(context);
+                List<AidRequestEntity> allRequests = db.aidRequestDao().getAllRequests();
+                if (allRequests == null || allRequests.isEmpty()){
+                    Log.d(TAG, "Local DB is empty. No historical data to sync with " + newEndpointId);
+                    return;
+                }
+
+                // 2. Convert the entire list of requests to a JSON Array
+                Gson gson = new Gson();
+                String batchJsonPayload = gson.toJson(allRequests);
+
+                // 3. Send the huge JSON string as a single payload to the specific device
+                Payload payload = Payload.fromBytes(batchJsonPayload.getBytes(StandardCharsets.UTF_8));
+                Nearby.getConnectionsClient(context).sendPayload(newEndpointId,payload);
+                Log.d(TAG, "SYNCHRONIZATION: Sent " + allRequests.size() + " records to " + newEndpointId);
+            }catch (Exception e){
+                Log.e(TAG, "Error syncing database with new device: " + e.getMessage());
+            }
+        });
+    }
+
     // Güvenli bir şekilde Toast göstermek için yardımcı metod
     private void showToast(String message) {
         mainHandler.post(() -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show());
     }
 
-    // 1. Dinleyici (Listener) Arayüzü: HomeActivity bu sayede gelen mesajı duyacak
+    // 1. Dinleyici (Listener) Arayüzü
     public interface NearbyDataListener {
         void onDataReceived(String jsonPayload);
     }
 
-    // 2. Dinleyici değişkeni
-    private NearbyDataListener dataListener;
-
-    // 3. Dinleyiciyi ayarlama metodu (HomeActivity'deki hatayı bu çözecek)
+    // 3. Dinleyiciyi ayarlama metodu
     public void setDataListener(NearbyDataListener listener) {
         this.dataListener = listener;
     }
