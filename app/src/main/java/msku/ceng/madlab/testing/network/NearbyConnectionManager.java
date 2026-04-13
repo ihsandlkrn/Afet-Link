@@ -188,23 +188,14 @@ public class NearbyConnectionManager {
             if (payload.getType() == Payload.Type.BYTES) {
                 byte[] bytes = payload.asBytes();
                 if (bytes != null) {
-                    // 1. Convert the incoming bytes from the air into encrypted ciphertext first
-                    String encryptedJson = new String(bytes, StandardCharsets.UTF_8);
+                    // HAVADAN GELEN ZARFI OLDUĞU GİBİ AL (ŞİFRE ÇÖZME YOK!)
+                    String jsonEnvelope = new String(bytes, StandardCharsets.UTF_8);
 
-                    // 2. DECRYPT the encrypted text using our AES algorithm
-                    String decryptedJson = msku.ceng.madlab.testing.security.SecurityUtil.decrypt(encryptedJson);
+                    Log.d(TAG, "YENİ KİLİTLİ ZARF ALINDI ✉️: İçeriği bilinmiyor.");
+                    showToast("Çevrimdışı Kilitli Zarf Alındı! ✉️");
 
-                    if (decryptedJson != null) {
-                        // Decryption successful!
-                        Log.d(TAG, "YENİ VERİ ALINDI VE ÇÖZÜLDÜ 🔓: " + decryptedJson);
-                        showToast("Çevrimdışı Yeni Bir Mesaj Alındı! 📩");
-
-                        if (dataListener != null) {
-                            mainHandler.post(() -> dataListener.onDataReceived(decryptedJson));
-                        }
-                    } else {
-                        // Decryption failed! (Hacker interference or corrupted packet)
-                        Log.e(TAG, "Gelen verinin şifresi çözülemedi! (Güvenlik ihlali veya bozuk paket) ⚠️");
+                    if (dataListener != null) {
+                        mainHandler.post(() -> dataListener.onDataReceived(jsonEnvelope));
                     }
                 }
             }
@@ -213,7 +204,7 @@ public class NearbyConnectionManager {
         @Override
         public void onPayloadTransferUpdate(@NonNull String endpointId, @NonNull PayloadTransferUpdate update) {
             if (update.getStatus() == PayloadTransferUpdate.Status.SUCCESS) {
-                Log.d(TAG, "Şifreli veri başarıyla GÖNDERİLDİ 🚀");
+                Log.d(TAG, "Zarf başarıyla GÖNDERİLDİ 🚀");
             }
         }
     };
@@ -243,57 +234,41 @@ public class NearbyConnectionManager {
     }
 
     // --- BROADCAST DATA TO ALL CONNECTED PEERS ---
-    public void sendDataToAll(String jsonData) {
+    public void sendDataToAll(String jsonEnvelope) {
         if (connectedEndpoints.isEmpty()) {
-            Log.e(TAG, "Hiç bağlı cihaz yok! Veri gönderilemedi.");
-            showToast("Bağlı cihaz yok, gönderim başarısız! ⚠️");
+            Log.e(TAG, "Hiç bağlı cihaz yok! Zarf gönderilemedi.");
             return;
         }
 
-        // 1. Encrypt the JSON data with AES before broadcasting!
-        String encryptedData = msku.ceng.madlab.testing.security.SecurityUtil.encrypt(jsonData);
-        //!!!!!!delete this later
-        Log.w(TAG, "GİDEN ŞİFRELİ PAKET (Bunu kimse okuyamaz): " + encryptedData);
+        // Zarf zaten RequestAidActivity'de kilitlendi! Burada ekstra şifreleme YOK.
+        Payload payload = Payload.fromBytes(jsonEnvelope.getBytes(StandardCharsets.UTF_8));
 
-        if (encryptedData == null) {
-            Log.e(TAG, "Şifreleme başarısız oldu, veri gönderilmiyor! ❌");
-            return;
-        }
-
-        // 2. Convert the encrypted ciphertext into bytes and broadcast
-        Payload payload = Payload.fromBytes(encryptedData.getBytes(StandardCharsets.UTF_8));
         for (String endpoint : connectedEndpoints) {
             Nearby.getConnectionsClient(context).sendPayload(endpoint, payload);
-            Log.d(TAG, "ŞİFRELİ Veri şuraya fırlatılıyor -> " + endpoint);
+            Log.d(TAG, "Kilitli Zarf şuraya fırlatılıyor -> " + endpoint);
         }
-        showToast("Şifreli veri etraftaki cihazlara gönderiliyor... 🚀");
     }
 
     private void syncDatabaseWithNewDevice(String newEndpointId){
         dbExecutor.execute(()->{
             try {
-                // 1. Fetch all records from Local DB
                 AppDatabase db = AppDatabase.getDatabase(context);
-                List<AidRequestEntity> allRequests = db.aidRequestDao().getAllRequests();
+                List<AidRequestEntity> allRequests = db.aidRequestDao().getAllRequests(); // Bunlar zaten şifreli zarflar
                 if (allRequests == null || allRequests.isEmpty()){
-                    Log.d(TAG, "Yerel DB boş. " + newEndpointId + " ile senkronize edilecek geçmiş veri yok.");
                     return;
                 }
 
-                // 2. Convert the entire list of requests to a JSON Array
                 Gson gson = new Gson();
-                String batchJsonPayload = gson.toJson(allRequests);
+                String batchJsonEnvelope = gson.toJson(allRequests);
 
-                // 3. ENCRYPT the huge JSON list with AES before sending!
-                String encryptedBatch = msku.ceng.madlab.testing.security.SecurityUtil.encrypt(batchJsonPayload);
+                // Ekstra şifreleme YOK, doğrudan zarf listesini fırlatıyoruz!
+                Payload payload = Payload.fromBytes(batchJsonEnvelope.getBytes(StandardCharsets.UTF_8));
+                Nearby.getConnectionsClient(context).sendPayload(newEndpointId, payload);
 
-                if (encryptedBatch != null) {
-                    Payload payload = Payload.fromBytes(encryptedBatch.getBytes(StandardCharsets.UTF_8));
-                    Nearby.getConnectionsClient(context).sendPayload(newEndpointId, payload);
-                    Log.d(TAG, "SENKRONİZASYON: ŞİFRELİ " + allRequests.size() + " kayıt şuraya gönderildi -> " + newEndpointId);
-                }
-            }catch (Exception e){
-                Log.e(TAG, "Yeni cihazla veritabanı senkronizasyon hatası: " + e.getMessage());
+                Log.d(TAG, "SENKRONİZASYON: " + allRequests.size() + " kilitli zarf şuraya gönderildi -> " + newEndpointId);
+
+            } catch (Exception e){
+                Log.e(TAG, "Senkronizasyon hatası: " + e.getMessage());
             }
         });
     }

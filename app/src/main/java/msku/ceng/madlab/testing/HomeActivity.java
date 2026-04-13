@@ -91,76 +91,56 @@ public class HomeActivity extends AppCompatActivity {
         nearbyManager.setDataListener(new NearbyConnectionManager.NearbyDataListener() {
             @Override
             public void onDataReceived(String jsonPayload) {
-                // Show visual feedback to the user
-                Toast.makeText(HomeActivity.this, "Offline Data Received! Processing...", Toast.LENGTH_SHORT).show();
                 // Run database operations in the background thread to prevent app freezing
                 databaseExecutor.execute(()->{
                     try {
                         Gson gson = new Gson();
                         String payloadString = jsonPayload.trim();
                         AppDatabase db = AppDatabase.getDatabase(HomeActivity.this);
+
                         //Control: is the incoming data List or a single Object.
                         if (payloadString.startsWith("[")){
-                            // State 1: Incoming data is a List
+                            // State 1: Incoming data is a List of Envelopes
                             java.lang.reflect.Type listType = new com.google.gson.reflect.TypeToken<java.util.List<AidRequestEntity>>(){}.getType();
                             java.util.List<AidRequestEntity> incomingList = gson.fromJson(payloadString, listType);
 
                             int newRecordCount = 0;
-                            for (AidRequestEntity entity : incomingList){
-                                // Check if the record already exists in the local database
-                                if (!db.aidRequestDao().doesRequestExist(entity.requestId)){
-                                    db.aidRequestDao().insertRequest(entity);
+                            for (AidRequestEntity envelope : incomingList){
+                                // Zarfın DIŞINA (requestId) bakarak Yankı Önleme
+                                if (!db.aidRequestDao().doesRequestExist(envelope.requestId)){
+                                    db.aidRequestDao().insertRequest(envelope);
                                     newRecordCount++;
                                 }
                             }
-                            if (newRecordCount>0){
-                                android.util.Log.d("MESH_NODE", "Toplu Eşleşme: " + newRecordCount + " YENİ kayıt eklendi!");
-                                scheduleOfflineDataSync();// Sync with server
-                                // If we write a new request to the db then send it to all devices(Viral Spread)
+                            if (newRecordCount > 0){
+                                android.util.Log.d("MESH_NODE", "Toplu Eşleşme: " + newRecordCount + " YENİ zarf eklendi!");
+                                scheduleOfflineDataSync();
                                 NearbyConnectionManager.getInstance(HomeActivity.this).sendDataToAll(payloadString);
-                            }else {
-                                android.util.Log.d("MESH_NODE", "Toplu Eşleşme: Gelen listedeki her şey zaten var. Çöpe atıldı.");
                             }
 
+                        } else {
+                            // State 2: Incoming data is a SINGLE ENVELOPE (AidRequestEntity)
+                            // ARTIK AidRequest.class DEĞİL, DOĞRUDAN AidRequestEntity.class OLARAK PARSE EDİYORUZ
+                            AidRequestEntity incomingEnvelope = gson.fromJson(payloadString, AidRequestEntity.class);
 
-
-
-                        }else {
-                            // State 2: Incoming data is a single object
-                            AidRequest incomingRequest = gson.fromJson(payloadString, AidRequest.class);
-
-                            // Map the model to our Room Database Entity
-                            AidRequestEntity entity = new AidRequestEntity();
-                            entity.requestId = incomingRequest.getRequestId();
-                            entity.userId = incomingRequest.getUserId();
-                            entity.timeStamp = incomingRequest.getTimestamp();
-                            entity.description = incomingRequest.getDescription();
-                            entity.urgency = incomingRequest.getUrgency();
-                            entity.location = incomingRequest.getLocation();
-                            entity.address = incomingRequest.getAddress();
-                            entity.requestedPackagesJson = gson.toJson(incomingRequest.getRequestedPackages());
-
-                            // CRITICAL STEP: Deduplication & Mesh Hopping Strategy
-                            if (!db.aidRequestDao().doesRequestExist(entity.requestId)) {
-                                // It's a brand new request! Save it to local storage.
-                                db.aidRequestDao().insertRequest(entity);
-                                android.util.Log.d("MESH_NODE", "Tekil Kayıt Eklendi: " + entity.requestId);
+                            // SADECE ZARFIN DIŞINI (requestId) OKUYORUZ, İÇİNİ BİLMİYORUZ!
+                            if (!db.aidRequestDao().doesRequestExist(incomingEnvelope.requestId)) {
+                                // Yeni bir zarf, hemen kaydet
+                                db.aidRequestDao().insertRequest(incomingEnvelope);
+                                android.util.Log.d("MESH_NODE", "Tekil Zarf Eklendi: " + incomingEnvelope.requestId);
 
                                 scheduleOfflineDataSync();
 
-                                // Forward (Broadcast) this payload to other connected peers.
+                                // Zarfı diğer komşulara da fırlat (Viral Spread)
                                 NearbyConnectionManager.getInstance(HomeActivity.this).sendDataToAll(payloadString);
-                                android.util.Log.d("MESH_NODE", "Tekil paket komşulara fırlatıldı...");
-                                //test for db
-                                int totalRecords = db.aidRequestDao().getAllRequests().size();
-                                android.util.Log.w("DATABASE_TEST", "VERİTABANINA ERİŞİM BAŞARILI! Şifre çözüldü. Toplam kayıt sayısı: " + totalRecords);
+
                             } else {
-                                android.util.Log.d("MESH_NODE", "Yankı Önleme: Bu tekil mesaj zaten var, es geçildi.");
+                                android.util.Log.d("MESH_NODE", "Yankı Önleme: Bu zarf zaten var, es geçildi.");
                             }
                         }
 
                     }catch (Exception e) {
-                        android.util.Log.e("MESH_NODE", "Veri parse etme/kaydetme hatası: " + e.getMessage());
+                        android.util.Log.e("MESH_NODE", "Zarf parse etme hatası: " + e.getMessage());
                     }
                 });
 
@@ -174,22 +154,29 @@ public class HomeActivity extends AppCompatActivity {
      * Schedules a background worker to sync local database records to the server.
      * The worker will wait in the background until an active internet connection (Wi-Fi or Cellular) is available.
      */
+    /**
+     * Schedules a background worker to sync local database records to the server.
+     * Uses Expedited Work to force Android to run it immediately without battery delay.
+     */
     public void scheduleOfflineDataSync() {
         Constraints constraints = new Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED) // Any internet connection (Mobile or Wi-Fi)
+                .setRequiredNetworkType(NetworkType.CONNECTED) // İnternet zorunlu
                 .build();
 
         OneTimeWorkRequest syncRequest = new OneTimeWorkRequest.Builder(SyncWorker.class)
                 .setConstraints(constraints)
+                // FIRST TOUCH: We tell the system that this is an "Urgent" task and that it shouldn't be delayed.
+                .setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .build();
 
-        // Enqueue the work. If it's already waiting, REPLACE it to reset the constraints.
+        // 2. TOUCH: We use APPEND_OR_REPLACE instead of REPLACE.
+        // This way, even if 10 packages arrive consecutively, they won't cancel each other; they'll queue up and be sent immediately!
         WorkManager.getInstance(getApplicationContext()).enqueueUniqueWork(
                 "OfflineDataSync",
-                ExistingWorkPolicy.REPLACE,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 syncRequest
         );
-        android.util.Log.d("SYNC_MANAGER", "Sync job scheduled. Waiting for internet connection...");
+        android.util.Log.d("SYNC_MANAGER", "Hızlandırılmış Sync görevi kuyruğa eklendi.");
     }
 
 

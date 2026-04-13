@@ -20,7 +20,7 @@ public interface ApiService {
     Call<AuthResponse> loginUser(@Body LoginRequest loginRequest);
 
     @POST("/api/aid/create")
-    Call<Void> submitAidRequest(@Body AidRequest aidRequest);
+    Call<Void> submitAidRequest(@Body msku.ceng.madlab.testing.localDataBase.AidRequestEntity envelope);
 
     @POST("/api/auth/register")
     Call<Void> registerUser(@Body RegisterRequest registerRequest);

@@ -7,15 +7,10 @@ import androidx.annotation.NonNull;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 
-import com.google.gson.Gson;
-import com.google.gson.reflect.TypeToken;
-
 import java.util.List;
-import java.lang.reflect.Type;
 
 import msku.ceng.madlab.testing.localDataBase.AppDatabase;
 import msku.ceng.madlab.testing.localDataBase.AidRequestEntity;
-import msku.ceng.madlab.testing.model.AidRequest;
 import msku.ceng.madlab.testing.network.ApiClient;
 import retrofit2.Response;
 
@@ -37,44 +32,28 @@ public class SyncWorker extends Worker {
         Log.d(TAG, "Internet detected! SyncWorker is starting...");
 
         AppDatabase db = AppDatabase.getDatabase(getApplicationContext());
-        List<AidRequestEntity> pendingRequests = db.aidRequestDao().getAllRequests();
+        List<AidRequestEntity> pendingEnvelopes = db.aidRequestDao().getAllRequests();
 
-        if (pendingRequests == null || pendingRequests.isEmpty()) {
-            Log.d(TAG, "No pending requests found in local storage. Sync finished.");
+        if (pendingEnvelopes == null || pendingEnvelopes.isEmpty()) {
+            Log.d(TAG, "No pending envelopes found in local storage. Sync finished.");
             return Result.success();
         }
 
-        Gson gson = new Gson();
-        Type stringListType = new TypeToken<List<String>>(){}.getType();
-
         boolean hasErrors = false;
 
-        for (AidRequestEntity entity : pendingRequests) {
+        for (AidRequestEntity envelope : pendingEnvelopes) {
             try {
-                // Convert Room Entity back to our network Model (AidRequest)
-                AidRequest payload = new AidRequest();
-                payload.setRequestId(entity.requestId);
-                payload.setUserId(entity.userId);
-                payload.setTimestamp(entity.timeStamp);
-                payload.setDescription(entity.description);
-                payload.setUrgency(entity.urgency);
-                payload.setLocation(entity.location);
-                payload.setAddress(entity.address);
-
-                // Convert JSON string back to List<String>
-                List<String> packages = gson.fromJson(entity.requestedPackagesJson, stringListType);
-                payload.setRequestedPackages(packages);
-
-                // Send to Spring Boot Server synchronously (since Worker runs on a background thread)
-                Response<Void> response = ApiClient.getApiService().submitAidRequest(payload).execute();
+                // YENİ MİMARİ: İçini açmaya çalışmadan DOĞRUDAN ZARFI sunucuya fırlatıyoruz!
+                // Backend (Spring Boot) tarafındaki AidController bunu "AidRequestEnvelope" olarak karşılayacak ve şifreyi kendi çözecek.
+                Response<Void> response = ApiClient.getApiService().submitAidRequest(envelope).execute();
 
                 if (response.isSuccessful()) {
-                    Log.d(TAG, "Successfully synced request: " + entity.requestId);
-                    // Critical: Delete the request from local DB to prevent resending
-                    db.aidRequestDao().deleteRequest(entity);
+                    Log.d(TAG, "Successfully synced envelope: " + envelope.requestId);
+                    // Sunucuya başarıyla ulaştıysa, kendi telefonumuzdan bu zarfı kalıcı olarak siliyoruz
+                    db.aidRequestDao().deleteRequest(envelope);
                 } else {
-                    Log.e(TAG, "Server rejected request " + entity.requestId + " with code: " + response.code());
-                    hasErrors = true; // Keep it in DB and try again later
+                    Log.e(TAG, "Server rejected envelope " + envelope.requestId + " with code: " + response.code());
+                    hasErrors = true; // Hata olduysa DB'de bırak, bir dahaki internet bağlantısında tekrar dener
                 }
 
             } catch (Exception e) {
@@ -83,12 +62,12 @@ public class SyncWorker extends Worker {
             }
         }
 
-        // If some requests failed (e.g., server down), tell WorkManager to retry later
+        // Eğer bazı zarflar gönderilemediyse WorkManager'a "daha sonra tekrar dene" diyoruz
         if (hasErrors) {
             return Result.retry();
         }
 
-        Log.d(TAG, "All offline data successfully synchronized and cleared from local DB.");
+        Log.d(TAG, "All offline envelopes successfully synchronized and cleared from local DB.");
         return Result.success();
     }
 }

@@ -8,27 +8,35 @@ import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Utility class for AES-128 Encryption & Decryption.
- * Secures JSON payloads before broadcasting them over the Mesh Network.
+ * Uses NDK (C++) to securely load the secret key.
  */
 public class SecurityUtil {
 
     private static final String TAG = "SecurityUtil";
 
-    // 16-character (128-bit) Secret Key.
-    // In a real production environment, this should be hidden in C++ code using NDK or Keystore.
-    private static final String SECRET_KEY = "AfetLinkMesh2026";
+    // 1. C++ kütüphanesini (native-lib.so) belleğe yükle
+    static {
+        System.loadLibrary("native-lib");
+    }
+
+    // 2. C++ içindeki metoda köprü kur (Hardcoded şifreyi sildik!)
+    public static native String getMeshSecretKey();
+
 
     /**
      * Encrypts plain text (JSON) into an unreadable Base64 AES string.
      */
     public static String encrypt(String plainText) {
         try {
-            SecretKeySpec secretKey = new SecretKeySpec(SECRET_KEY.getBytes("UTF-8"), "AES");
+            // Şifreyi çalışma anında güvenli C++ katmanından çek
+            String secureKey = getMeshSecretKey();
+
+            SecretKeySpec secretKeySpec = new SecretKeySpec(secureKey.getBytes("UTF-8"), "AES");
             Cipher cipher = Cipher.getInstance("AES/ECB/PKCS5Padding");
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey);
+            cipher.init(Cipher.ENCRYPT_MODE, secretKeySpec);
 
             byte[] encryptedBytes = cipher.doFinal(plainText.getBytes("UTF-8"));
-            return Base64.encodeToString(encryptedBytes, Base64.DEFAULT); // Convert bytes to safe string
+            return Base64.encodeToString(encryptedBytes, Base64.NO_WRAP);
         } catch (Exception e) {
             Log.e(TAG, "Encryption failed: " + e.getMessage());
             return null;
@@ -40,9 +48,12 @@ public class SecurityUtil {
      */
     public static String decrypt(String encryptedText) {
         try {
-            SecretKeySpec secretKey = new SecretKeySpec(SECRET_KEY.getBytes("UTF-8"), "AES");
+            // Şifreyi çalışma anında güvenli C++ katmanından çek
+            String secureKey = getMeshSecretKey();
+
+            SecretKeySpec secretKeySpec = new SecretKeySpec(secureKey.getBytes("UTF-8"), "AES");
             Cipher cipher = Cipher.getInstance("AES/ECB/PKCS5Padding");
-            cipher.init(Cipher.DECRYPT_MODE, secretKey);
+            cipher.init(Cipher.DECRYPT_MODE, secretKeySpec);
 
             byte[] decryptedBytes = cipher.doFinal(Base64.decode(encryptedText, Base64.DEFAULT));
             return new String(decryptedBytes, "UTF-8");
