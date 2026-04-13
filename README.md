@@ -1,70 +1,90 @@
-AfetLink - Offline P2P Disaster Relief Network 🛟
-AfetLink is a decentralized, offline-first Android application designed to maintain critical communication and broadcast aid requests during natural disasters when traditional cellular networks and internet infrastructure fail.
+AfetLink: Zero-Knowledge Mesh Network for Disaster Relief
+📖 Overview
+AfetLink is a decentralized, offline-first emergency communication platform designed for disaster zones where cellular networks and internet infrastructure have completely collapsed (e.g., earthquakes, floods).
 
-By leveraging the Google Nearby Connections API, AfetLink turns mobile devices into autonomous nodes, creating a resilient, self-healing Mesh Network over Bluetooth, BLE, and Wi-Fi Direct.
+It utilizes a peer-to-peer (P2P) mesh network to transmit SOS signals and aid requests. By implementing a "Zero-Knowledge Envelope" architecture. 
 
-✨ Key Features
-100% Offline Communication: Works without any active internet connection or cellular signal.
+Once any device in the mesh network detects an active internet connection, it automatically syncs the securely accumulated envelopes to the central government/NGO server.
 
-Decentralized Mesh Routing: Uses a P2P_CLUSTER topology. Every device acts as both a client and a router, relaying messages to extend the network's physical range.
+🏗️ System Architecture: The "Blind Forwarder" Pattern
+To protect battery life, optimize CPU usage, and ensure data privacy, the network operates on an Envelope / Payload strategy:
 
-Gossip Protocol (Viral Propagation): An emergency broadcast from a single node spreads exponentially across the entire mesh network in seconds.
+Secure at Source: When a victim submits an aid request, the Android app encrypts the sensitive data (Payload) using AES-128.
 
-Dead Wi-Fi Detection: Actively monitors network capabilities to prevent the device from getting trapped by routers that broadcast a Wi-Fi signal but have no actual internet uplink.
+C++ NDK Vault: The encryption key is strictly hidden inside compiled C++ machine code (native-lib.so via JNI), making it highly resistant to reverse engineering.
 
-Auto-Syncing Offline Database: Stores all aid requests locally using Room (SQLite). Once an internet connection is restored, background workers (WorkManager) automatically sync the accumulated local data to the central server.
+The Envelope: The encrypted payload is wrapped in an AidRequestEntity (The Envelope) that only exposes non-sensitive metadata:
 
-🏗️ Advanced Network Architecture (Under the Hood)
-Building a stable P2P network requires handling complex edge cases and hardware limitations. This project implements several advanced distributed systems patterns:
+requestId (For Deduplication / Echo Prevention)
 
-Lexicographical Tie-Breaker (Collision Avoidance): In dense environments, devices discovering each other simultaneously can cause connection request collisions, crashing the Bluetooth socket (bt socket closed). We implemented a robust tie-breaker utilizing UUIDs and lexicographical comparison (compareTo). Only the device with the "higher" ID initiates the request, while the other gracefully accepts, reducing race conditions to zero.
+timestamp (For TTL and Expiration)
 
-Payload Deduplication (Echo Prevention): To prevent the network from flooding (Ping-Pong effect) during the Gossip Protocol, incoming JSON payloads are immediately checked against the local SQLite database. If a request is new, it is saved and broadcasted to neighbors. If it already exists, it is silently dropped.
+encryptedPayload (The AES-locked data)
 
-Stateful Hardware Recovery & Ghost Connection Handling: Implements smart separation between onEndpointLost (often triggered by standard Android MAC randomization) and onDisconnected (actual tunnel collapse), preventing the accidental deletion of active sockets. Includes a hardware cool-down mechanism to recover from Android Bluetooth stack exhaustion.
+Viral Spread: Nearby devices receive this envelope via Bluetooth/Wi-Fi Direct. They check their local SQLite/Room database. If the requestId is new, they save it and broadcast it to surrounding devices. They never decrypt it.
 
-Batch State Synchronization: When a new node joins the cluster, it automatically receives a compressed JSON payload containing the entire historical database of aid requests from its peers, ensuring immediate state consistency.
+Central Decryption: Only the Spring Boot backend possesses the master key to decrypt the envelope, read the JSON, and map the victim's location.
 
 🛠️ Tech Stack
-Language: Java
-
-Network & P2P: Google Nearby Connections API
+Mobile (Android)
+Language: Java & C++ (JNI/NDK)
 
 Local Database: Room Persistence Library (SQLite)
 
-Background Processing: WorkManager
+Mesh Networking: Google Nearby Connections API (P2P_CLUSTER Strategy)
 
-Data Serialization: GSON
+Background Sync: Android WorkManager (Expedited, APPEND_OR_REPLACE policy)
 
-UI Architecture: (In Progress) Material Design 3, RecyclerView
+Networking: Retrofit2 & Gson
 
-📱 Permissions Required
-To function properly, AfetLink requires the following permissions based on the Android version:
+Security: AES-128 (Base64 NO_WRAP), NDK C++ Key Storage
 
-BLUETOOTH_SCAN, BLUETOOTH_ADVERTISE, BLUETOOTH_CONNECT (Android 12+)
+Backend (Central Server)
+Framework: Spring Boot (Java)
 
-NEARBY_WIFI_DEVICES (Android 13+)
+Database: PostgreSQL / MySQL (via Hibernate/JPA)
 
-ACCESS_FINE_LOCATION (Required for BLE discovery)
+Security: Java Cryptography Architecture (JCA) for AES-128 Decryption
 
-🚀 Installation & Setup
-Clone the repository:
+Architecture: RESTful API (@RestController)
 
-Bash
-git clone https://github.com/ihsandlkrn/AfetLink.git
+✅ Current Features (v1.0 - Core Mesh Setup)
+[x] Role-Based Authentication: Distinct registration and login flows for Victims and Organizations.
+
+[x] NDK Security Layer: AES-128 key securely injected via C++ JNI.
+
+[x] Offline Aid Request Creation: Captures GPS coordinates, urgency, and required packages without internet.
+
+[x] Zero-Knowledge Mesh Routing: Devices connect, share, and disconnect autonomously using Google Nearby API without inspecting packet contents.
+
+[x] Echo Prevention (Deduplication): Prevents infinite network loops by validating requestIds against the local Room DB.
+
+[x] Expedited Auto-Sync: A highly optimized SyncWorker instantly detects internet restoration and offloads local envelopes to the backend.
+
+[x] Server-Side Decryption: Spring Boot successfully receives AidRequestEnvelope DTOs, decrypts the Base64 payload (ignoring MIME characters), and saves the mapped entity.
+
+🚀 Next Steps (Roadmap)
+[ ] Batch Upload Optimization: Refactoring SyncWorker and Backend Controllers to send/receive a single List<AidRequestEnvelope> array, reducing HTTP overhead and resolving concurrency/data-race scenarios during heavy network loads.
+
+[ ] Map UI for Organizations: Visualizing decrypted coordinates on a dashboard for rescue teams.
+
+[ ] TTL (Time-To-Live) Garbage Collection: Automatically purging envelopes older than 72 hours from local mobile databases.
+
+💻 Local Setup & Installation
+Android
 Open the project in Android Studio.
 
-Sync Gradle and ensure the minimum SDK is set to 24 (Android 7.0).
+Ensure you have installed NDK (Side by side) (v25.x recommended) and CMake via the SDK Manager.
 
-Run the app on at least two physical Android devices (Emulators do not fully support Nearby Connections hardware features).
+Build the project (Build > Make Project) to compile the C++ libraries.
 
-🗺️ Roadmap / Future Work
-[x] Establish a stable P2P Cluster Mesh Network.
+Run on a physical device (Emulators do not support Bluetooth P2P well).
 
-[x] Implement Tie-Breaker and Deduplication algorithms.
+Spring Boot Backend
+Ensure Java 17+ and Maven are installed.
 
-[x] Configure Room Database and WorkManager for offline/online sync.
+Update your application.properties with your local database credentials.
 
-[ ] Build the UI: Implement a dynamic RecyclerView with Material Cards to display incoming aid requests in real-time. (Currently in progress)
+Run the application: mvn spring-boot:run.
 
-[ ] Add map integration for location-based clustering.
+The server will start on port 8080.
