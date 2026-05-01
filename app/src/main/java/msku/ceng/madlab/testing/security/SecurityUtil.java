@@ -14,12 +14,12 @@ public class SecurityUtil {
 
     private static final String TAG = "SecurityUtil";
 
-    // 1. C++ kütüphanesini (native-lib.so) belleğe yükle
+    // 1. Load the C++ library (native-lib.so) into memory.
     static {
         System.loadLibrary("native-lib");
     }
 
-    // 2. C++ içindeki metoda köprü kur (Hardcoded şifreyi sildik!)
+    // 2. Create a hyperlink to the method in C++ (We removed the hardcoded password!)
     public static native String getMeshSecretKey();
 
 
@@ -28,7 +28,7 @@ public class SecurityUtil {
      */
     public static String encrypt(String plainText) {
         try {
-            // Şifreyi çalışma anında güvenli C++ katmanından çek
+            // Retrieve the password from the secure C++ layer at runtime
             String secureKey = getMeshSecretKey();
 
             SecretKeySpec secretKeySpec = new SecretKeySpec(secureKey.getBytes("UTF-8"), "AES");
@@ -48,7 +48,7 @@ public class SecurityUtil {
      */
     public static String decrypt(String encryptedText) {
         try {
-            // Şifreyi çalışma anında güvenli C++ katmanından çek
+            // Retrieve the password from the secure C++ layer at runtime
             String secureKey = getMeshSecretKey();
 
             SecretKeySpec secretKeySpec = new SecretKeySpec(secureKey.getBytes("UTF-8"), "AES");

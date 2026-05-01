@@ -14,10 +14,6 @@ import msku.ceng.madlab.testing.localDataBase.AidRequestEntity;
 import msku.ceng.madlab.testing.network.ApiClient;
 import retrofit2.Response;
 
-/**
- * A background worker responsible for syncing offline Room DB records to the Cloud.
- * It strictly runs when an active internet connection is detected.
- */
 public class SyncWorker extends Worker {
 
     private static final String TAG = "SYNC_WORKER";
@@ -29,45 +25,42 @@ public class SyncWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
-        Log.d(TAG, "Internet detected! SyncWorker is starting...");
+        Log.d(TAG, "Internet connection detected! SyncWorker is initiating Batch Upload...");
 
         AppDatabase db = AppDatabase.getDatabase(getApplicationContext());
+
+        // 1. Take a snapshot of the current database state
         List<AidRequestEntity> pendingEnvelopes = db.aidRequestDao().getAllRequests();
 
         if (pendingEnvelopes == null || pendingEnvelopes.isEmpty()) {
-            Log.d(TAG, "No pending envelopes found in local storage. Sync finished.");
+            Log.d(TAG, "No locked envelopes to send. Sync finished.");
             return Result.success();
         }
 
-        boolean hasErrors = false;
+        try {
+            // 2.Send the entire list to the API with a single HTTP request
+            Response<Void> response = ApiClient.getApiService().submitBatchAidRequests(pendingEnvelopes).execute();
 
-        for (AidRequestEntity envelope : pendingEnvelopes) {
-            try {
-                // YENİ MİMARİ: İçini açmaya çalışmadan DOĞRUDAN ZARFI sunucuya fırlatıyoruz!
-                // Backend (Spring Boot) tarafındaki AidController bunu "AidRequestEnvelope" olarak karşılayacak ve şifreyi kendi çözecek.
-                Response<Void> response = ApiClient.getApiService().submitAidRequest(envelope).execute();
+            if (response.isSuccessful()) {
+                Log.d(TAG, "BATCH UPLOAD SUCCESSFUL! " + pendingEnvelopes.size() + " envelopes reached the center.");
 
-                if (response.isSuccessful()) {
-                    Log.d(TAG, "Successfully synced envelope: " + envelope.requestId);
-                    // Sunucuya başarıyla ulaştıysa, kendi telefonumuzdan bu zarfı kalıcı olarak siliyoruz
+                // 3. CONFLICT PROTECTION: Only delete the envelopes present in the list we just sent.
+                // If new envelopes arrive via P2P during this process, they will remain safe in the DB!
+                for (AidRequestEntity envelope : pendingEnvelopes) {
                     db.aidRequestDao().deleteRequest(envelope);
-                } else {
-                    Log.e(TAG, "Server rejected envelope " + envelope.requestId + " with code: " + response.code());
-                    hasErrors = true; // Hata olduysa DB'de bırak, bir dahaki internet bağlantısında tekrar dener
                 }
 
-            } catch (Exception e) {
-                Log.e(TAG, "Network or processing error during sync: " + e.getMessage());
-                hasErrors = true;
+                return Result.success();
+            } else {
+                Log.e(TAG, "Server rejected the batch payload. Error Code: " + response.code());
+                // Retry later if a server error (e.g., 500) occurs
+                return Result.retry();
             }
-        }
 
-        // Eğer bazı zarflar gönderilemediyse WorkManager'a "daha sonra tekrar dene" diyoruz
-        if (hasErrors) {
+        } catch (Exception e) {
+            Log.e(TAG, "Network error (Connection might have dropped): " + e.getMessage());
+            // If an error occurs, nothing is deleted from the DB
             return Result.retry();
         }
-
-        Log.d(TAG, "All offline envelopes successfully synchronized and cleared from local DB.");
-        return Result.success();
     }
 }

@@ -19,14 +19,17 @@ public interface ApiService {
     @POST("/api/auth/login")
     Call<AuthResponse> loginUser(@Body LoginRequest loginRequest);
 
-    @POST("/api/aid/create")
-    Call<Void> submitAidRequest(@Body msku.ceng.madlab.testing.localDataBase.AidRequestEntity envelope);
-
     @POST("/api/auth/register")
     Call<Void> registerUser(@Body RegisterRequest registerRequest);
 
-
-
     @GET("/api/aid/list")
     Call<List<AidRequest>> getAllRequests();
+
+    // Single submission (Can be kept for Online Mode)
+    @POST("/api/aid/create")
+    Call<Void> submitAidRequest(@Body msku.ceng.madlab.testing.localDataBase.AidRequestEntity envelope);
+
+    // NEW: Batch Upload (Cargo Plane - for SyncWorker)
+    @POST("/api/aid/batch-create")
+    Call<Void> submitBatchAidRequests(@Body List<msku.ceng.madlab.testing.localDataBase.AidRequestEntity> envelopes);
 }

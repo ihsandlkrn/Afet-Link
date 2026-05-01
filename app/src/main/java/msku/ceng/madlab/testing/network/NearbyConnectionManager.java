@@ -50,7 +50,7 @@ public class NearbyConnectionManager {
     // Background thread executor for database read operations
     private final ExecutorService dbExecutor = Executors.newSingleThreadExecutor();
 
-    // Dinleyici değişkeni
+    // Listener
     private NearbyDataListener dataListener;
 
     private NearbyConnectionManager(Context context) {
@@ -65,12 +65,12 @@ public class NearbyConnectionManager {
         return instance;
     }
 
-    // --- BAĞLANTI DİNLEYİCİSİ ---
+    // --- Connection Listener ---
     private final ConnectionLifecycleCallback connectionLifecycleCallback = new ConnectionLifecycleCallback() {
         @Override
         public void onConnectionInitiated(@NonNull String endpointId, @NonNull ConnectionInfo info) {
             Log.d(TAG, "1. AŞAMA: Bağlantı isteği geldi. Cihaz: " + info.getEndpointName());
-            // Otomatik el sıkışma (Kullanıcı onayı beklemeden kabul et)
+            // Automatic handshake (Accepts without waiting for user confirmation)
             Nearby.getConnectionsClient(context).acceptConnection(endpointId, payloadCallback);
         }
 
@@ -78,14 +78,14 @@ public class NearbyConnectionManager {
         public void onConnectionResult(@NonNull String endpointId, @NonNull ConnectionResolution result) {
             switch (result.getStatus().getStatusCode()) {
                 case ConnectionsStatusCodes.STATUS_OK:
-                    // 2. AŞAMA: Bağlantı kesin olarak kuruldu!
+                    // STEP 2: The connection has been established!
                     connectedEndpoints.add(endpointId);
                     Log.d(TAG, "2. AŞAMA: BAĞLANTI BAŞARILI! ✅ Cihaz ID: " + endpointId);
 
-                    // Ekranda yeşil onaylı mesaj göster
+                    // Show a green confirmation message on the screen
                     showToast("P2P Ağına Bağlanıldı! 🟢");
 
-                    // Local DB'yi yeni cihazla senkronize et
+                    // Synchronize the local database with the new device.
                     syncDatabaseWithNewDevice(endpointId);
                     break;
 
@@ -149,7 +149,7 @@ public class NearbyConnectionManager {
                 try {
                     int remoteDeviceId = Integer.parseInt(remoteDeviceName.replace("Afetzede-", ""));
 
-                    // TIE-BREAKER (Kravat Çözücü) MANTIĞI
+                    // TIE-BREAKER
                     if (myDeviceId > remoteDeviceId) {
                         Log.d(TAG, "Benim ID'm (" + myDeviceId + ") daha büyük. Bağlantı isteği fırlatılıyor -> " + endpointId);
 
@@ -209,7 +209,7 @@ public class NearbyConnectionManager {
         }
     };
 
-    // --- YAYINCI (ADVERTISER) BAŞLAT ---
+    // --- (ADVERTISER)---
     public void startAdvertising() {
         AdvertisingOptions advertisingOptions = new AdvertisingOptions.Builder()
                 .setStrategy(Strategy.P2P_CLUSTER)
@@ -221,7 +221,7 @@ public class NearbyConnectionManager {
                 .addOnFailureListener(e -> Log.e(TAG, "Advertising failed", e));
     }
 
-    // --- KEŞFEDİCİ (DISCOVERER) BAŞLAT ---
+    // --- (DISCOVERER) ---
     public void startDiscovery() {
         DiscoveryOptions discoveryOptions = new DiscoveryOptions.Builder()
                 .setStrategy(Strategy.P2P_CLUSTER)
@@ -240,7 +240,7 @@ public class NearbyConnectionManager {
             return;
         }
 
-        // Zarf zaten RequestAidActivity'de kilitlendi! Burada ekstra şifreleme YOK.
+        // The envelope is already locked in RequestAidActivity! There is NO extra encryption here.
         Payload payload = Payload.fromBytes(jsonEnvelope.getBytes(StandardCharsets.UTF_8));
 
         for (String endpoint : connectedEndpoints) {
@@ -261,7 +261,7 @@ public class NearbyConnectionManager {
                 Gson gson = new Gson();
                 String batchJsonEnvelope = gson.toJson(allRequests);
 
-                // Ekstra şifreleme YOK, doğrudan zarf listesini fırlatıyoruz!
+                // NO extra encryption, we're just throwing the envelope list straight out!
                 Payload payload = Payload.fromBytes(batchJsonEnvelope.getBytes(StandardCharsets.UTF_8));
                 Nearby.getConnectionsClient(context).sendPayload(newEndpointId, payload);
 
@@ -273,17 +273,17 @@ public class NearbyConnectionManager {
         });
     }
 
-    // Güvenli bir şekilde Toast göstermek için yardımcı metod
+    // A helpful method for safely displaying Toast.
     private void showToast(String message) {
         mainHandler.post(() -> Toast.makeText(context, message, Toast.LENGTH_SHORT).show());
     }
 
-    // 1. Dinleyici (Listener) Arayüzü
+    // 1.(Listener)
     public interface NearbyDataListener {
         void onDataReceived(String jsonPayload);
     }
 
-    // 3. Dinleyiciyi ayarlama metodu
+    // 3. Listener tuning method
     public void setDataListener(NearbyDataListener listener) {
         this.dataListener = listener;
     }

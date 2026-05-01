@@ -65,23 +65,23 @@ public class LoginActivity extends AppCompatActivity {
         });
         // LoginActivity.java -> onCreate metodunun içi:
 
-// 1. Butonu Tanımla
+// 1. Define the button
         com.google.android.material.button.MaterialButton btnOfflineTest = findViewById(R.id.btnOfflineTest);
 
-// 2. Tıklanınca Ne Yapacağını Söyle
+// 2. Tell me what to do when you click it.
         btnOfflineTest.setOnClickListener(v -> {
-            // Kullanıcıya bilgi ver
+            // Inform the user
             android.widget.Toast.makeText(this, "Offline Test Modu Başlatılıyor...", android.widget.Toast.LENGTH_SHORT).show();
 
-            // HomeActivity'ye geçiş yap
+            // Switch to HomeActivity
             Intent intent = new Intent(LoginActivity.this, HomeActivity.class);
 
-            // HomeActivity verisiz açılırsa çökmesin diye "Sahte (Dummy)" veriler gönderiyoruz
+            // We send "dummy" data so that HomeActivity doesn't crash if it opens without data.
             intent.putExtra("USER_NAME", "Test Afetzede");
             intent.putExtra("USER_EMAIL", "test@afetlink.com");
             intent.putExtra("USER_ID", 9999);
 
-            // Aktiviteyi Başlat
+            // Start Activity
             startActivity(intent);
             // finish(); // İstersen bunu açabilirsin, geri tuşuna basınca login'e dönmesin diye.
         });

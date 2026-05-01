@@ -182,7 +182,7 @@ public class HomeActivity extends AppCompatActivity {
 
 
     /**
-     * İzinler verildikten sonra çalışacak asıl kod.
+     * The actual code will run after the permissions are granted.
      */
     private void startNearbyOperation() {
         // Parantezlerin içi tamamen BOŞ olmalı!
@@ -191,7 +191,7 @@ public class HomeActivity extends AppCompatActivity {
     }
 
     /**
-     * Android sürümüne göre hangi izinlerin gerektiğini belirler.
+     * It determines which permissions are required based on your Android version.
      */
     private String[] getRequiredPermissions() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -219,7 +219,7 @@ public class HomeActivity extends AppCompatActivity {
     }
 
     /**
-     * İzinlerin verilip verilmediğini kontrol eden yardımcı metot.
+     * An auxiliary method for checking whether permissions have been granted.
      */
     public static boolean hasPermissions(Context context, String... permissions) {
         for (String permission : permissions) {
@@ -231,7 +231,7 @@ public class HomeActivity extends AppCompatActivity {
     }
 
     /**
-     * Kullanıcı pencereden "İzin Ver" veya "Reddet" dediğinde burası çalışır.
+     * This works when the user clicks "Allow" or "Deny" in the window.
      */
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {

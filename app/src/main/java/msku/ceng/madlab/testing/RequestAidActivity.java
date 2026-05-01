@@ -175,7 +175,7 @@ public class RequestAidActivity extends AppCompatActivity {
         newRequest.setAddress(addressText);
         newRequest.setRequestedPackages(selectedPackages);
 
-        // 2. HEMEN ŞİFRELE VE ZARFA KOY (Zero-Knowledge Envelope)
+        // 2. ENCRYPT AND PLACE IN THE ENVELOPE IMMEDIATELY (Zero-Knowledge Envelope)
         Gson gson = new Gson();
         String rawJsonPayload = gson.toJson(newRequest);
         String encryptedData = msku.ceng.madlab.testing.security.SecurityUtil.encrypt(rawJsonPayload);
@@ -190,7 +190,7 @@ public class RequestAidActivity extends AppCompatActivity {
         envelope.timestamp = newRequest.getTimestamp();
         envelope.encryptedPayload = encryptedData;
 
-        // 3. ONLINE MOD: ZARFI DOĞRUDAN SUNUCUYA GÖNDERMEYİ DENE
+        // 3. ONLINE MOD: TRY SENDING THE ENVELOPE DIRECTLY TO THE SERVER.
         ApiClient.getApiService().submitAidRequest(envelope).enqueue(new Callback<Void>() {
             @Override
             public void onResponse(Call<Void> call, Response<Void> response) {
@@ -198,7 +198,7 @@ public class RequestAidActivity extends AppCompatActivity {
                     Toast.makeText(RequestAidActivity.this, "Request Received securely by Center!", Toast.LENGTH_LONG).show();
                 } else {
                     Toast.makeText(RequestAidActivity.this, "Server Error: " + response.code(), Toast.LENGTH_LONG).show();
-                    // Sunucu hatası varsa yine de çevrimdışı ağa fırlat
+                    // If there's a server error, still launch to the offline network.
                     sendViaP2P(envelope);
                 }
                 finish();
@@ -206,7 +206,7 @@ public class RequestAidActivity extends AppCompatActivity {
 
             @Override
             public void onFailure(Call<Void> call, Throwable t) {
-                // İNTERNET YOKSA ÇEVRİMDİŞİ (MESH) AĞINA YÖNLENDİR
+                // IF THERE IS NO INTERNET ACCESS, REDIRECT TO AN OFFLINE (MESH) NETWORK.
                 Toast.makeText(RequestAidActivity.this, "Offline Mode: Switching to Mesh Network", Toast.LENGTH_LONG).show();
                 sendViaP2P(envelope);
                 finish();
@@ -219,21 +219,21 @@ public class RequestAidActivity extends AppCompatActivity {
         try {
             Gson gson = new Gson();
 
-            // 1. Zarfı JSON'a çevir (Havada gezecek format)
+            // 1. Convert envelope to JSON (Format that will float in the air)
             String envelopeJson = gson.toJson(envelope);
 
-            // 2. Havaya Fırlat (Nearby Connections)
+            // 2. Launch into the Air (Nearby Connections)
             NearbyConnectionManager.getInstance(RequestAidActivity.this).sendDataToAll(envelopeJson);
             android.util.Log.d("P2P_SEND", "Şifreli Zarf (Envelope) Ağa Fırlatıldı!");
 
-            // 3. Kendi Local Veritabanımıza Kaydet
+            // 3. Save to our local database
             databaseExecutor.execute(() -> {
                 try {
                     msku.ceng.madlab.testing.localDataBase.AppDatabase db = msku.ceng.madlab.testing.localDataBase.AppDatabase.getDatabase(getApplicationContext());
                     db.aidRequestDao().insertRequest(envelope);
                     android.util.Log.d("LOCAL_DB", "Kendi şifreli zarfımız yerel veritabanına kaydedildi.");
 
-                    // İnternet geldiğinde Backend'e fırlatılması için SyncWorker'ı tetikle
+                    // Trigger SyncWorker to launch the code to the backend when the internet connection is restored.
                     scheduleOfflineDataSync();
 
                 } catch (Exception dbError) {
