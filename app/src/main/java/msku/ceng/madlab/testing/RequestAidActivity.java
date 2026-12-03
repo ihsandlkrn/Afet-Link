@@ -44,6 +44,8 @@ public class RequestAidActivity extends AppCompatActivity {
     private RadioGroup radioGroupUrgency;
     private TextInputEditText etDescription;
     private List<String> selectedPackages = new ArrayList<>();
+    // Background thread executor for database operations
+    private final java.util.concurrent.ExecutorService databaseExecutor = java.util.concurrent.Executors.newSingleThreadExecutor();
 
 
     private FusedLocationProviderClient fusedLocationClient;
@@ -158,58 +160,109 @@ public class RequestAidActivity extends AppCompatActivity {
         String addressText = tvAddress.getText().toString();
         String descriptionText = etDescription.getText().toString();
 
-        //Read user Id from local storage
         SharedPreferences prefs = getSharedPreferences("AfetLinkPrefs",MODE_PRIVATE);
         long savedUserId = prefs.getLong("CURRENT_USER_ID",-1);
+        String userIdString = (savedUserId != -1) ? String.valueOf(savedUserId) : "Anonymous";
 
-        String userIdString ;
-        if (savedUserId != -1){
-            userIdString = String.valueOf(savedUserId);
-        }else{
-            userIdString = "Anonymous";
-        }
-
-
-        //Creting new AidRequest object
+        // 1. GERÇEK VERİYİ OLUŞTUR (Açık Veri)
         AidRequest newRequest = new AidRequest();
-        newRequest.setRequestId(UUID.randomUUID().toString());//unique id for the request
-        newRequest.setUserId(userIdString); // Replace with actual user ID !!!!
-        newRequest.setTimestamp(System.currentTimeMillis());//current time
+        newRequest.setRequestId(UUID.randomUUID().toString());
+        newRequest.setUserId(userIdString);
+        newRequest.setTimestamp(System.currentTimeMillis());
         newRequest.setDescription(descriptionText);
         newRequest.setUrgency(urgency);
         newRequest.setLocation(locationCoords);
         newRequest.setAddress(addressText);
         newRequest.setRequestedPackages(selectedPackages);
 
-        //Sending request to server (Online mod)
-        ApiClient.getApiService().submitAidRequest(newRequest).enqueue(new Callback<Void>() {
+        // 2. ENCRYPT AND PLACE IN THE ENVELOPE IMMEDIATELY (Zero-Knowledge Envelope)
+        Gson gson = new Gson();
+        String rawJsonPayload = gson.toJson(newRequest);
+        String encryptedData = msku.ceng.madlab.testing.security.SecurityUtil.encrypt(rawJsonPayload);
+
+        if (encryptedData == null) {
+            Toast.makeText(this, "Güvenlik Hatası: Veri şifrelenemedi!", Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        msku.ceng.madlab.testing.localDataBase.AidRequestEntity envelope = new msku.ceng.madlab.testing.localDataBase.AidRequestEntity();
+        envelope.requestId = newRequest.getRequestId();
+        envelope.timestamp = newRequest.getTimestamp();
+        envelope.encryptedPayload = encryptedData;
+
+        // 3. ONLINE MOD: TRY SENDING THE ENVELOPE DIRECTLY TO THE SERVER.
+        ApiClient.getApiService().submitAidRequest(envelope).enqueue(new Callback<Void>() {
             @Override
             public void onResponse(Call<Void> call, Response<Void> response) {
                 if (response.isSuccessful()) {
-                    Toast.makeText(RequestAidActivity.this, "Request Received by Center!", Toast.LENGTH_LONG).show();
-
+                    Toast.makeText(RequestAidActivity.this, "Request Received securely by Center!", Toast.LENGTH_LONG).show();
                 } else {
                     Toast.makeText(RequestAidActivity.this, "Server Error: " + response.code(), Toast.LENGTH_LONG).show();
+                    // If there's a server error, still launch to the offline network.
+                    sendViaP2P(envelope);
                 }
+                finish();
             }
+
             @Override
             public void onFailure(Call<Void> call, Throwable t) {
-                Toast.makeText(RequestAidActivity.this,"Ofline Mode:Switchint to Mesh Network", Toast.LENGTH_LONG).show();
-                //Sending request to server (Offline mod)
+                // IF THERE IS NO INTERNET ACCESS, REDIRECT TO AN OFFLINE (MESH) NETWORK.
+                Toast.makeText(RequestAidActivity.this, "Offline Mode: Switching to Mesh Network", Toast.LENGTH_LONG).show();
+                sendViaP2P(envelope);
+                finish();
             }
         });
+    }
 
-        //Ofline Mode:(P2P / Nearby)
+    // P2P Broadcast AND Save to Local Database (Zero-Knowledge Envelope Strategy)
+    private void sendViaP2P(msku.ceng.madlab.testing.localDataBase.AidRequestEntity envelope) {
         try {
             Gson gson = new Gson();
-            String jsonPayload = gson.toJson(newRequest);//Converting to json
-            NearbyConnectionManager.getInstance(this).sendDataToAll(jsonPayload);
-            android.util.Log.d("P2P_SEND","Payload Brodcasted: " + jsonPayload);//will be designed later!!!!
 
+            // 1. Convert envelope to JSON (Format that will float in the air)
+            String envelopeJson = gson.toJson(envelope);
+
+            // 2. Launch into the Air (Nearby Connections)
+            NearbyConnectionManager.getInstance(RequestAidActivity.this).sendDataToAll(envelopeJson);
+            android.util.Log.d("P2P_SEND", "Şifreli Zarf (Envelope) Ağa Fırlatıldı!");
+
+            // 3. Save to our local database
+            databaseExecutor.execute(() -> {
+                try {
+                    msku.ceng.madlab.testing.localDataBase.AppDatabase db = msku.ceng.madlab.testing.localDataBase.AppDatabase.getDatabase(getApplicationContext());
+                    db.aidRequestDao().insertRequest(envelope);
+                    android.util.Log.d("LOCAL_DB", "Kendi şifreli zarfımız yerel veritabanına kaydedildi.");
+
+                    // Trigger SyncWorker to launch the code to the backend when the internet connection is restored.
+                    scheduleOfflineDataSync();
+
+                } catch (Exception dbError) {
+                    android.util.Log.e("LOCAL_DB", "Zarf kaydedilirken hata: " + dbError.getMessage());
+                }
+            });
+
+        } catch (Exception e) {
+            android.util.Log.e("P2P_ERROR", "Veri Gönderim Hatası: " + e.getMessage());
         }
-        catch (Exception e){
-                android.util.Log.e("P2P_ERROR", "Error Sending Data" + e.getMessage());
-        }
-        finish();
+    }
+
+    /**
+     * Schedules a background worker to sync local database records to the server.
+     */
+    private void scheduleOfflineDataSync() {
+        androidx.work.Constraints constraints = new androidx.work.Constraints.Builder()
+                .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                .build();
+
+        androidx.work.OneTimeWorkRequest syncRequest = new androidx.work.OneTimeWorkRequest.Builder(msku.ceng.madlab.testing.sync.SyncWorker.class)
+                .setConstraints(constraints)
+                .build();
+
+        androidx.work.WorkManager.getInstance(getApplicationContext()).enqueueUniqueWork(
+                "OfflineDataSync",
+                androidx.work.ExistingWorkPolicy.REPLACE,
+                syncRequest
+        );
+        android.util.Log.d("SYNC_MANAGER", "Sync job scheduled from RequestAidActivity.");
     }
 }

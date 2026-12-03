@@ -13,26 +13,47 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.work.Constraints;
+import androidx.work.NetworkType;
+import androidx.work.OneTimeWorkRequest;
+import androidx.work.WorkManager;
+import androidx.work.ExistingWorkPolicy;
+import android.net.NetworkRequest;
 
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.provider.Settings;
+import androidx.core.app.NotificationCompat;
+
+import msku.ceng.madlab.testing.localDataBase.AppDatabase;
+import msku.ceng.madlab.testing.localDataBase.AidRequestEntity;
 import msku.ceng.madlab.testing.model.AidRequest;
 import msku.ceng.madlab.testing.network.NearbyConnectionManager;
+import msku.ceng.madlab.testing.sync.SyncWorker;
+
 import com.google.android.material.card.MaterialCardView;
 import com.google.gson.Gson;
-
-import java.util.HashSet;
-import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 
 public class HomeActivity extends AppCompatActivity {
 
+
+    // 7/24 Real-time Network Radar to catch Dead Wi-Fi connections
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private AlertDialog currentDeadWiFiDialog = null; // To prevent warning screen from showing multiple times
     private static final int REQUEST_CODE_REQUIRED_PERMISSIONS = 1;
 
     // NearbyManager referansı
     private NearbyConnectionManager nearbyManager;
     private MaterialCardView btnEmergency;
-
-    //We creat a HashSet.
-    private Set<String> processedRequestIds = new HashSet<>();
+    private final ExecutorService databaseExecutor = Executors.newSingleThreadExecutor();
 
 
     @Override
@@ -41,6 +62,10 @@ public class HomeActivity extends AppCompatActivity {
         setContentView(R.layout.activity_home);
 
         btnEmergency = findViewById(R.id.btnEmergency);
+        //  Dead modem controller.
+        createNotificationChannel();
+        startRealTimeNetworkRadar();
+
 
         //1- Launches the Request Aid Activity
         btnEmergency.setOnClickListener(new View.OnClickListener() {
@@ -65,64 +90,108 @@ public class HomeActivity extends AppCompatActivity {
         //4- Listens the incoming datas
         nearbyManager.setDataListener(new NearbyConnectionManager.NearbyDataListener() {
             @Override
-            public void onDataReceived(String data) {
-                runOnUiThread(() ->proccesIncomingData(data));
-            }
+            public void onDataReceived(String jsonPayload) {
+                // Run database operations in the background thread to prevent app freezing
+                databaseExecutor.execute(()->{
+                    try {
+                        Gson gson = new Gson();
+                        String payloadString = jsonPayload.trim();
+                        AppDatabase db = AppDatabase.getDatabase(HomeActivity.this);
 
-            @Override
-            public void onConnectionStatusChanged(String status) {
-                runOnUiThread(()->Toast.makeText(HomeActivity.this,"Connections Status: " + status, Toast.LENGTH_SHORT).show());
+                        //Control: is the incoming data List or a single Object.
+                        if (payloadString.startsWith("[")){
+                            // State 1: Incoming data is a List of Envelopes
+                            java.lang.reflect.Type listType = new com.google.gson.reflect.TypeToken<java.util.List<AidRequestEntity>>(){}.getType();
+                            java.util.List<AidRequestEntity> incomingList = gson.fromJson(payloadString, listType);
+
+                            int newRecordCount = 0;
+                            for (AidRequestEntity envelope : incomingList){
+                                // Zarfın DIŞINA (requestId) bakarak Yankı Önleme
+                                if (!db.aidRequestDao().doesRequestExist(envelope.requestId)){
+                                    db.aidRequestDao().insertRequest(envelope);
+                                    newRecordCount++;
+                                }
+                            }
+                            if (newRecordCount > 0){
+                                android.util.Log.d("MESH_NODE", "Toplu Eşleşme: " + newRecordCount + " YENİ zarf eklendi!");
+                                scheduleOfflineDataSync();
+                                NearbyConnectionManager.getInstance(HomeActivity.this).sendDataToAll(payloadString);
+                            }
+
+                        } else {
+                            // State 2: Incoming data is a SINGLE ENVELOPE (AidRequestEntity)
+                            // ARTIK AidRequest.class DEĞİL, DOĞRUDAN AidRequestEntity.class OLARAK PARSE EDİYORUZ
+                            AidRequestEntity incomingEnvelope = gson.fromJson(payloadString, AidRequestEntity.class);
+
+                            // SADECE ZARFIN DIŞINI (requestId) OKUYORUZ, İÇİNİ BİLMİYORUZ!
+                            if (!db.aidRequestDao().doesRequestExist(incomingEnvelope.requestId)) {
+                                // Yeni bir zarf, hemen kaydet
+                                db.aidRequestDao().insertRequest(incomingEnvelope);
+                                android.util.Log.d("MESH_NODE", "Tekil Zarf Eklendi: " + incomingEnvelope.requestId);
+
+                                scheduleOfflineDataSync();
+
+                                // Zarfı diğer komşulara da fırlat (Viral Spread)
+                                NearbyConnectionManager.getInstance(HomeActivity.this).sendDataToAll(payloadString);
+
+                            } else {
+                                android.util.Log.d("MESH_NODE", "Yankı Önleme: Bu zarf zaten var, es geçildi.");
+                            }
+                        }
+
+                    }catch (Exception e) {
+                        android.util.Log.e("MESH_NODE", "Zarf parse etme hatası: " + e.getMessage());
+                    }
+                });
 
             }
         });
 
-
     }
     //Controls the incoming data
-    private void proccesIncomingData(String jsonPayload) {
-        try {
-            Gson gson = new Gson();
-            AidRequest request = gson.fromJson(jsonPayload, AidRequest.class);
-
-            // Checks if the request ID has been processed before
-            if (request.getRequestId()==null || processedRequestIds.contains(request.getRequestId())){
-                return;
-            }
-
-            // new request
-            processedRequestIds.add(request.getRequestId());
-            showAidDialog(request);
-
-        }catch (Exception e){
-            android.util.Log.e("P2P_PARSE", "Error" + e.getMessage());
-        }
-    }
-    // Shows the dialog for the incoming request (Will be deleted later !!!!)
-    private void showAidDialog(AidRequest request) {
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
-        builder.setTitle("New Aid Request");
-        builder.setMessage(
-                "Location: " + request.getLocation() + "\n" +
-                        "Emergency Level: " + request.getUrgency() + "\n" +
-                        "Needs: " + request.getRequestedPackages() + "\n\n" +
-                        "Details: " + request.getDescription()
-        );
-        builder.setPositiveButton("Okey",null);
-        builder.setCancelable(false);
-        builder.show();
-    }
 
     /**
-     * İzinler verildikten sonra çalışacak asıl kod.
+     * Schedules a background worker to sync local database records to the server.
+     * The worker will wait in the background until an active internet connection (Wi-Fi or Cellular) is available.
+     */
+    /**
+     * Schedules a background worker to sync local database records to the server.
+     * Uses Expedited Work to force Android to run it immediately without battery delay.
+     */
+    public void scheduleOfflineDataSync() {
+        Constraints constraints = new Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED) // İnternet zorunlu
+                .build();
+
+        OneTimeWorkRequest syncRequest = new OneTimeWorkRequest.Builder(SyncWorker.class)
+                .setConstraints(constraints)
+                // FIRST TOUCH: We tell the system that this is an "Urgent" task and that it shouldn't be delayed.
+                .setExpedited(androidx.work.OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .build();
+
+        // 2. TOUCH: We use APPEND_OR_REPLACE instead of REPLACE.
+        // This way, even if 10 packages arrive consecutively, they won't cancel each other; they'll queue up and be sent immediately!
+        WorkManager.getInstance(getApplicationContext()).enqueueUniqueWork(
+                "OfflineDataSync",
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
+                syncRequest
+        );
+        android.util.Log.d("SYNC_MANAGER", "Hızlandırılmış Sync görevi kuyruğa eklendi.");
+    }
+
+
+
+    /**
+     * The actual code will run after the permissions are granted.
      */
     private void startNearbyOperation() {
-        Toast.makeText(this, "Afet Ağına Bağlanılıyor... 📡", Toast.LENGTH_SHORT).show();
-        nearbyManager.startAdvertising("Afetzede-Cihaz");
+        // Parantezlerin içi tamamen BOŞ olmalı!
+        nearbyManager.startAdvertising();
         nearbyManager.startDiscovery();
     }
 
     /**
-     * Android sürümüne göre hangi izinlerin gerektiğini belirler.
+     * It determines which permissions are required based on your Android version.
      */
     private String[] getRequiredPermissions() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -150,7 +219,7 @@ public class HomeActivity extends AppCompatActivity {
     }
 
     /**
-     * İzinlerin verilip verilmediğini kontrol eden yardımcı metot.
+     * An auxiliary method for checking whether permissions have been granted.
      */
     public static boolean hasPermissions(Context context, String... permissions) {
         for (String permission : permissions) {
@@ -162,7 +231,7 @@ public class HomeActivity extends AppCompatActivity {
     }
 
     /**
-     * Kullanıcı pencereden "İzin Ver" veya "Reddet" dediğinde burası çalışır.
+     * This works when the user clicks "Allow" or "Deny" in the window.
      */
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
@@ -175,4 +244,96 @@ public class HomeActivity extends AppCompatActivity {
             if (allGranted) startNearbyOperation();
         }
     }
+    /**
+     * Starts a real-time listener that watches network changes WHILE the app is running.
+     * If the user connects to a Dead Wi-Fi network dynamically, it catches it immediately.
+     */
+    /**
+     * Creates the Notification Channel, which is required for Android 8.0 (Oreo) and above.
+     */
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            CharSequence name = "Network Alerts";
+            String description = "Notifies the user about critical network conditions like dead routers.";
+            int importance = NotificationManager.IMPORTANCE_HIGH; // HIGH importance enables heads-up (drop-down) notifications
+            NotificationChannel channel = new NotificationChannel("NETWORK_ALERTS", name, importance);
+            channel.setDescription(description);
+            NotificationManager notificationManager = getSystemService(NotificationManager.class);
+            if (notificationManager != null) {
+                notificationManager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    /**
+     * Shows a system-level push notification (even if the app is in the background).
+     * Directs the user to the device's Wi-Fi settings when clicked.
+     */
+    private void showDeadWiFiNotification() {
+        // Intent that opens Wi-Fi settings when the notification is tapped
+        Intent intent = new Intent(Settings.ACTION_WIFI_SETTINGS);
+        PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, "NETWORK_ALERTS")
+                .setSmallIcon(android.R.drawable.ic_dialog_alert) // Can be replaced with your own app icon (e.g., R.drawable.ic_launcher_foreground)
+                .setContentTitle("⚠️ Critical Network Alert")
+                .setContentText("Connected to a Wi-Fi network without internet. Tap to disconnect!")
+                .setStyle(new NotificationCompat.BigTextStyle()
+                        .bigText("You are connected to a 'Dead' Wi-Fi router. For AfetLink to communicate with nearby devices via Mesh Network, please tap here to open Wi-Fi settings and FORGET this network."))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true) // Remove the notification after it's clicked
+                .setContentIntent(pendingIntent); // Navigate to Wi-Fi settings on click
+
+        NotificationManager notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (notificationManager != null) {
+            notificationManager.notify(1001, builder.build());
+        }
+    }
+
+    /**
+     * Starts a real-time listener that watches network changes WHILE the app is running.
+     * If the user connects to a Dead Wi-Fi network dynamically, it catches it immediately.
+     */
+    private void startRealTimeNetworkRadar() {
+        ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) return;
+
+        // Specify that we only want to listen for Wi-Fi network changes
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build();
+
+        networkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities networkCapabilities) {
+                super.onCapabilitiesChanged(network, networkCapabilities);
+
+                // Connected to Wi-Fi. But is the internet connection validated? (Ping test)
+                boolean hasRealInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+
+                if (!hasRealInternet) {
+                    // Connected to a dead network! Show the heads-up notification.
+                    runOnUiThread(() -> {
+                        showDeadWiFiNotification();
+                        android.util.Log.e("MESH_NODE", "REAL-TIME RADAR: Dead Wi-Fi Trap caught! Notification sent.");
+                    });
+                }
+            }
+        };
+
+        cm.registerNetworkCallback(request, networkCallback);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        // Unregister the radar when the app closes to prevent battery drain and memory leaks
+        if (networkCallback != null) {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                cm.unregisterNetworkCallback(networkCallback);
+            }
+        }
+    }
+
 }
